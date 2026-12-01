@@ -712,7 +712,7 @@ export default function TableroKanban() {
   const [comentarioAEditar, setComentarioAEditar] = useState(null);
   const [comentarioAEliminar, setComentarioAEliminar] = useState(null);
   const [textoEditado, setTextoEditado] = useState('');
-  const [archivoSeleccionado, setArchivoSeleccionado] = useState(null);
+  const [archivosSeleccionados, setArchivosSeleccionados] = useState([]);
   const [subiendoArchivo, setSubiendoArchivo] = useState(false);
   const fileInputRef = useRef(null);
   const fileInputRefMobile = useRef(null);
@@ -1400,6 +1400,132 @@ export default function TableroKanban() {
       if (ticketActivo) {
         notificarMenciones(ticketActivo, nuevoTexto);
       }
+    }
+  };
+
+  const handleSelectArchivos = (fileList) => {
+    const nuevos = Array.from(fileList || []);
+    if (nuevos.length === 0) return;
+    setArchivosSeleccionados(prev => {
+      const existentes = new Set(prev.map(f => `${f.name}_${f.size}_${f.lastModified}`));
+      const filtrados = nuevos.filter(f => !existentes.has(`${f.name}_${f.size}_${f.lastModified}`));
+      return [...prev, ...filtrados];
+    });
+  };
+
+  const handleEliminarArchivoSeleccionado = (idx) => {
+    setArchivosSeleccionados(prev => prev.filter((_, i) => i !== idx));
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (fileInputRefMobile.current) fileInputRefMobile.current.value = '';
+  };
+
+  const handleEnviarComentario = async (e) => {
+    e.preventDefault();
+    if ((!nuevoComentario.trim() && archivosSeleccionados.length === 0) || !user || !ticketActivo) return;
+
+    const textoInsert = (nuevoComentario || '').trim();
+    const filesToUpload = [...archivosSeleccionados];
+
+    setSubiendoArchivo(true);
+    const archivosSubidos = [];
+
+    for (const file of filesToUpload) {
+      const fileExt = file.name.split('.').pop();
+      const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
+
+      const { error: uploadError } = await api.storage
+        .from('ticket-adjuntos')
+        .upload(fileName, file);
+
+      if (uploadError) {
+        console.error('Error uploading file:', uploadError);
+        alert(`Error al subir el archivo "${file.name}".`);
+        setSubiendoArchivo(false);
+        return;
+      }
+
+      const { data: { publicUrl } } = api.storage
+        .from('ticket-adjuntos')
+        .getPublicUrl(fileName);
+
+      archivosSubidos.push({
+        url: publicUrl,
+        nombre: file.name,
+        tipo: file.type,
+      });
+    }
+
+    setNuevoComentario('');
+    setArchivosSeleccionados([]);
+    setMentionState({ active: false, query: '', index: 0, target: null, atPosition: -1 });
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (fileInputRefMobile.current) fileInputRefMobile.current.value = '';
+
+    // Si no hay archivos, enviamos 1 comentario de texto; si hay archivos, uno por cada adjunto (el primero lleva el texto)
+    const payloads = archivosSubidos.length > 0
+      ? archivosSubidos.map((arch, idx) => ({
+          texto: idx === 0 ? textoInsert : '',
+          archivo_url: arch.url,
+          archivo_nombre: arch.nombre,
+          archivo_tipo: arch.tipo,
+        }))
+      : [{
+          texto: textoInsert,
+          archivo_url: '',
+          archivo_nombre: '',
+          archivo_tipo: '',
+        }];
+
+    const baseTempId = Date.now();
+    const optimistas = payloads.map((p, idx) => ({
+      id: -(baseTempId + idx),
+      ticket_id: ticketActivo.id,
+      usuario_id: user.id,
+      texto: p.texto,
+      archivo_url: p.archivo_url || null,
+      archivo_nombre: p.archivo_nombre || null,
+      archivo_tipo: p.archivo_tipo || null,
+      created_at: new Date().toISOString(),
+    }));
+
+    setComentarios(prev => [...prev, ...optimistas]);
+    setSubiendoArchivo(false);
+    setTimeout(() => {
+      if (commentsContainerRef.current) {
+        commentsContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      mensajesTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 50);
+
+    let huboExito = false;
+    for (let i = 0; i < payloads.length; i++) {
+      const p = payloads[i];
+      const tempId = optimistas[i].id;
+      const { data, error } = await api.comentarios.create({
+        ticket_id: ticketActivo.id,
+        usuario_id: user.id,
+        texto: p.texto,
+        archivo_url: p.archivo_url,
+        archivo_nombre: p.archivo_nombre,
+        archivo_tipo: p.archivo_tipo,
+      });
+
+      if (error) {
+        console.error('Error al enviar comentario:', error);
+        alert(`Error al enviar el comentario: ${error.message}`);
+        setComentarios(prev => prev.filter(c => c.id !== tempId));
+      } else {
+        huboExito = true;
+        if (data && data.id) {
+          setComentarios(prev => prev.map(c => (c.id === tempId ? { ...c, ...data } : c)));
+        } else {
+          fetchComentarios(ticketActivo.id);
+        }
+      }
+    }
+
+    if (huboExito && textoInsert) {
+      notificarMenciones(ticketActivo, textoInsert);
     }
   };
 
@@ -3786,7 +3912,7 @@ export default function TableroKanban() {
                               <span className="text-[10px] text-slate-400 font-bold">
                                 {userObj ? getNombreCompleto(userObj) : 'Usuario Desconocido'} • {formatFechaHora(c.created_at)}
                               </span>
-                              {esMio && !isEditing && comentarioAEliminar !== c.id && (
+                              {esMio && !isEditing && comentarioAEliminar !== c.id && c.id > 0 && (
                                 <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                   <button type="button" onClick={() => { setComentarioAEditar(c.id); setTextoEditado(c.texto); setComentarioAEliminar(null); }} className="text-slate-400 hover:text-[#065E94] transition-colors" title="Editar">
                                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
@@ -3903,113 +4029,36 @@ export default function TableroKanban() {
                   <div className="hidden md:block pt-3 border-t border-slate-200/40 dark:border-[var(--border-accent)]/30 mt-3 relative">
                     {renderMentionDropdown('desktop')}
                     <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if ((!nuevoComentario.trim() && !archivoSeleccionado) || !user) return;
-
-                        const textoInsert = (nuevoComentario || '').trim();
-                        let archivoUrl = null;
-                        let archivoNombre = null;
-                        let archivoTipo = null;
-
-                        setSubiendoArchivo(true);
-
-                        // Subir archivo si existe
-                        if (archivoSeleccionado) {
-                          const fileExt = archivoSeleccionado.name.split('.').pop();
-                          const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-
-                          const { data: uploadData, error: uploadError } = await api.storage
-                            .from('ticket-adjuntos')
-                            .upload(fileName, archivoSeleccionado);
-
-                          if (uploadError) {
-                            console.error('Error uploading file:', uploadError);
-                            alert('Error al subir el archivo.');
-                            setSubiendoArchivo(false);
-                            return;
-                          }
-
-                          const { data: { publicUrl } } = api.storage
-                            .from('ticket-adjuntos')
-                            .getPublicUrl(fileName);
-
-                          archivoUrl = publicUrl;
-                          archivoNombre = archivoSeleccionado.name;
-                          archivoTipo = archivoSeleccionado.type;
-                        }
-
-                        setNuevoComentario('');
-                        setArchivoSeleccionado(null);
-                        setMentionState({ active: false, query: '', index: 0, target: null, atPosition: -1 });
-                        if (fileInputRef.current) fileInputRef.current.value = '';
-                        if (fileInputRefMobile.current) fileInputRefMobile.current.value = '';
-
-                        // Creamos un optimista para mostrarlo de inmediato en el chat local
-                        const comentarioOptimista = {
-                          id: Date.now(),
-                          ticket_id: ticketActivo.id,
-                          usuario_id: user.id,
-                          texto: textoInsert,
-                          archivo_url: archivoUrl,
-                          archivo_nombre: archivoNombre,
-                          archivo_tipo: archivoTipo,
-                          created_at: new Date().toISOString()
-                        };
-
-                        setComentarios(prev => [...prev, comentarioOptimista]);
-                        setSubiendoArchivo(false);
-                        setTimeout(() => {
-                          if (commentsContainerRef.current) {
-                            commentsContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-                          }
-                          mensajesTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                        }, 50);
-
-                        // Guardamos en DB
-                        const { error } = await api.comentarios.create({
-                          ticket_id: ticketActivo.id,
-                          usuario_id: user.id,
-                          texto: textoInsert,
-                          archivo_url: archivoUrl || '',
-                          archivo_nombre: archivoNombre || '',
-                          archivo_tipo: archivoTipo || ''
-                        });
-
-                        // Si da error, lo volvemos atras
-                        if (error) {
-                          console.error("Error al enviar comentario:", error);
-                          alert(`Error al enviar el comentario: ${error.message}`);
-                          setComentarios(prev => prev.filter(c => c.id !== comentarioOptimista.id));
-                        } else {
-                          // Notificar menciones si las hubo
-                          notificarMenciones(ticketActivo, textoInsert);
-                        }
-                      }}
+                      onSubmit={handleEnviarComentario}
                       className="flex flex-col gap-2"
                     >
-                      {archivoSeleccionado && (
-                        <div className="flex items-center gap-2 bg-blue-50 dark:bg-blue-900/20 text-[#065E94] dark:text-blue-300 p-2 rounded-xl text-xs font-semibold border border-blue-100 dark:border-blue-800/50">
-                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
-                          <span className="truncate max-w-[200px]">{archivoSeleccionado.name}</span>
-                          <button type="button" onClick={() => { setArchivoSeleccionado(null); if (fileInputRef.current) fileInputRef.current.value = ''; }} className="ml-auto text-slate-400 hover:text-red-500">
-                            <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
-                          </button>
+                      {archivosSeleccionados.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {archivosSeleccionados.map((file, idx) => (
+                            <div key={`${file.name}_${idx}`} className="flex items-center gap-1.5 bg-blue-50 dark:bg-blue-900/20 text-[#065E94] dark:text-blue-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-blue-100 dark:border-blue-800/50">
+                              <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
+                              <span className="truncate max-w-[160px]">{file.name}</span>
+                              <button type="button" onClick={() => handleEliminarArchivoSeleccionado(idx)} className="text-slate-400 hover:text-red-500 cursor-pointer" title="Quitar archivo">
+                                <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
+                              </button>
+                            </div>
+                          ))}
                         </div>
                       )}
                       <div className="flex gap-2">
                         <input
                           type="file"
+                          multiple
                           ref={fileInputRef}
                           className="hidden"
-                          onChange={e => setArchivoSeleccionado(e.target.files[0])}
+                          onChange={e => handleSelectArchivos(e.target.files)}
                           accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
                         />
                         <button
                           type="button"
                           onClick={() => fileInputRef.current?.click()}
                           className="p-3 bg-slate-100 dark:bg-[var(--bg-main)] border border-slate-200/50 dark:border-[var(--border-accent)]/50 text-slate-500 dark:text-neutral-400 hover:text-[#065E94] dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#1c1c1c] rounded-xl transition-colors cursor-pointer shrink-0"
-                          title="Adjuntar archivo"
+                          title="Adjuntar archivos (podés seleccionar varios)"
                         >
                           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
                         </button>
@@ -4027,7 +4076,7 @@ export default function TableroKanban() {
                         />
                         <button
                           type="submit"
-                          disabled={(!nuevoComentario.trim() && !archivoSeleccionado) || subiendoArchivo}
+                          disabled={(!nuevoComentario.trim() && archivosSeleccionados.length === 0) || subiendoArchivo}
                           className="bg-[#065E94] hover:bg-[#043d63] text-white px-4 py-2.5 rounded-xl shadow-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center min-w-[3rem] shrink-0"
                         >
                           {subiendoArchivo ? (
@@ -4046,113 +4095,36 @@ export default function TableroKanban() {
               <div className="md:hidden sticky bottom-0 z-45 bg-white/95 dark:bg-[var(--bg-secondary)]/95 backdrop-blur-xl border-t border-slate-200 dark:border-[var(--border-accent)] p-4 w-full shrink-0 shadow-[0_-10px_30px_rgba(0,0,0,0.05)] dark:shadow-none relative">
                 {renderMentionDropdown('mobile')}
                 <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if ((!nuevoComentario.trim() && !archivoSeleccionado) || !user) return;
-
-                    const textoInsert = (nuevoComentario || '').trim();
-                    let archivoUrl = null;
-                    let archivoNombre = null;
-                    let archivoTipo = null;
-
-                    setSubiendoArchivo(true);
-
-                    // Subir archivo si existe
-                    if (archivoSeleccionado) {
-                      const fileExt = archivoSeleccionado.name.split('.').pop();
-                      const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-
-                      const { data: uploadData, error: uploadError } = await api.storage
-                        .from('ticket-adjuntos')
-                        .upload(fileName, archivoSeleccionado);
-
-                      if (uploadError) {
-                        console.error('Error uploading file:', uploadError);
-                        alert('Error al subir el archivo.');
-                        setSubiendoArchivo(false);
-                        return;
-                      }
-
-                      const { data: { publicUrl } } = api.storage
-                        .from('ticket-adjuntos')
-                        .getPublicUrl(fileName);
-
-                      archivoUrl = publicUrl;
-                      archivoNombre = archivoSeleccionado.name;
-                      archivoTipo = archivoSeleccionado.type;
-                    }
-
-                    setNuevoComentario('');
-                    setArchivoSeleccionado(null);
-                    setMentionState({ active: false, query: '', index: 0, target: null, atPosition: -1 });
-                    if (fileInputRef.current) fileInputRef.current.value = '';
-                    if (fileInputRefMobile.current) fileInputRefMobile.current.value = '';
-
-                    // Creamos un optimista para mostrarlo de inmediato en el chat local
-                    const comentarioOptimista = {
-                      id: Date.now(),
-                      ticket_id: ticketActivo.id,
-                      usuario_id: user.id,
-                      texto: textoInsert,
-                      archivo_url: archivoUrl,
-                      archivo_nombre: archivoNombre,
-                      archivo_tipo: archivoTipo,
-                      created_at: new Date().toISOString()
-                    };
-
-                    setComentarios(prev => [...prev, comentarioOptimista]);
-                    setSubiendoArchivo(false);
-                    setTimeout(() => {
-                      if (commentsContainerRef.current) {
-                        commentsContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-                      }
-                      mensajesTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                    }, 50);
-
-                    // Guardamos en DB
-                    const { error } = await api.comentarios.create({
-                      ticket_id: ticketActivo.id,
-                      usuario_id: user.id,
-                      texto: textoInsert,
-                      archivo_url: archivoUrl || '',
-                      archivo_nombre: archivoNombre || '',
-                      archivo_tipo: archivoTipo || ''
-                    });
-
-                    // Si da error, lo volvemos atras
-                    if (error) {
-                      console.error("Error al enviar comentario:", error);
-                      alert(`Error al enviar el comentario: ${error.message}`);
-                      setComentarios(prev => prev.filter(c => c.id !== comentarioOptimista.id));
-                    } else {
-                      // Notificar menciones si las hubo
-                      notificarMenciones(ticketActivo, textoInsert);
-                    }
-                  }}
+                  onSubmit={handleEnviarComentario}
                   className="flex flex-col gap-2"
                 >
-                  {archivoSeleccionado && (
-                    <div className="flex items-center gap-2 bg-blue-50 dark:bg-blue-900/20 text-[#065E94] dark:text-blue-300 p-2 rounded-xl text-xs font-semibold border border-blue-100 dark:border-blue-800/50">
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
-                      <span className="truncate max-w-[200px]">{archivoSeleccionado.name}</span>
-                      <button type="button" onClick={() => { setArchivoSeleccionado(null); if (fileInputRefMobile.current) fileInputRefMobile.current.value = ''; }} className="ml-auto text-slate-400 hover:text-red-500">
-                        <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
-                      </button>
+                  {archivosSeleccionados.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {archivosSeleccionados.map((file, idx) => (
+                        <div key={`${file.name}_${idx}`} className="flex items-center gap-1.5 bg-blue-50 dark:bg-blue-900/20 text-[#065E94] dark:text-blue-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-blue-100 dark:border-blue-800/50">
+                          <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
+                          <span className="truncate max-w-[160px]">{file.name}</span>
+                          <button type="button" onClick={() => handleEliminarArchivoSeleccionado(idx)} className="text-slate-400 hover:text-red-500 cursor-pointer" title="Quitar archivo">
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" /></svg>
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   )}
                   <div className="flex gap-2">
                     <input
                       type="file"
+                      multiple
                       ref={fileInputRefMobile}
                       className="hidden"
-                      onChange={e => setArchivoSeleccionado(e.target.files[0])}
+                      onChange={e => handleSelectArchivos(e.target.files)}
                       accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
                     />
                     <button
                       type="button"
                       onClick={() => fileInputRefMobile.current?.click()}
                       className="p-3 bg-slate-100 dark:bg-[var(--bg-main)] border border-slate-200 dark:border-[var(--border-accent)] text-slate-500 dark:text-neutral-400 hover:text-[#065E94] dark:hover:text-white hover:bg-slate-200 dark:hover:bg-[#1c1c1c] rounded-xl transition-colors cursor-pointer shrink-0"
-                      title="Adjuntar archivo"
+                      title="Adjuntar archivos (podés seleccionar varios)"
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
                     </button>
@@ -4170,7 +4142,7 @@ export default function TableroKanban() {
                     />
                     <button
                       type="submit"
-                      disabled={(!nuevoComentario.trim() && !archivoSeleccionado) || subiendoArchivo}
+                      disabled={(!nuevoComentario.trim() && archivosSeleccionados.length === 0) || subiendoArchivo}
                       className="bg-[#065E94] hover:bg-[#043d63] text-white px-4 py-2.5 rounded-xl shadow-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center min-w-[3rem] shrink-0"
                     >
                       {subiendoArchivo ? (
