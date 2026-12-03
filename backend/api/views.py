@@ -29,6 +29,12 @@ class RolViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     ordering_fields = ['nombre']
 
+    def get_queryset(self):
+        # Asegurar que exista el rol global 'Administrador' para poder asignarlo desde Gestión de Usuarios
+        if not Rol.objects.filter(nombre__iexact='Administrador').exists():
+            Rol.objects.get_or_create(nombre='Administrador')
+        return super().get_queryset()
+
 
 class GroupViewSet(viewsets.ModelViewSet):
     queryset = Group.objects.all()
@@ -55,6 +61,54 @@ class UsuarioViewSet(viewsets.ModelViewSet):
                 Q(email__icontains=search)
             )
         return qs
+
+    def _sanitize_roles_and_perms(self, request, target_instance=None):
+        """Solo el Superadmin (is_superuser) puede asignar/quitar is_superuser o el rol Administrador."""
+        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        if not request.user.is_superuser:
+            data.pop('is_superuser', None)
+            admin_rol = Rol.objects.filter(nombre__iexact='Administrador').first()
+            if admin_rol and 'roles' in data and isinstance(data['roles'], list):
+                had_admin = bool(target_instance and target_instance.roles.filter(id=admin_rol.id).exists())
+                filtered = [r for r in data['roles'] if int(r) != admin_rol.id]
+                if had_admin:
+                    filtered.append(admin_rol.id)
+                data['roles'] = filtered
+        return data
+
+    def create(self, request, *args, **kwargs):
+        if not is_global_admin(request.user):
+            return Response({'error': 'No tienes permisos para crear usuarios'}, status=status.HTTP_403_FORBIDDEN)
+        data = self._sanitize_roles_and_perms(request)
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.id != request.user.id and not is_global_admin(request.user):
+            return Response({'error': 'No tienes permisos para editar otros usuarios'}, status=status.HTTP_403_FORBIDDEN)
+        if instance.is_superuser and not request.user.is_superuser:
+            return Response({'error': 'Solo un Superadmin puede editar a otro Superadmin'}, status=status.HTTP_403_FORBIDDEN)
+        data = self._sanitize_roles_and_perms(request, instance)
+        partial = kwargs.pop('partial', False)
+        serializer = self.get_serializer(instance, data=data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        return Response(serializer.data)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs['partial'] = True
+        return self.update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if not is_global_admin(request.user):
+            return Response({'error': 'No tienes permisos para eliminar usuarios'}, status=status.HTTP_403_FORBIDDEN)
+        if instance.is_superuser and not request.user.is_superuser:
+            return Response({'error': 'No se puede eliminar a un Superadmin'}, status=status.HTTP_403_FORBIDDEN)
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=['post'], url_path='reset-password')
     def reset_password(self, request, pk=None):
@@ -96,6 +150,8 @@ class TableroViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user.is_authenticated:
             return Tablero.objects.none()
+        if user.is_superuser:
+            return Tablero.objects.all()
 
         from django.db.models import Q
         tablero_ids = TableroUsuario.objects.filter(usuario=user).values_list('tablero_id', flat=True)
@@ -713,7 +769,7 @@ def update_member_role_view(request):
     if tablero.creador_id == target_user.id or is_global_admin(target_user):
         return Response({'error': 'No se puede modificar el rol del creador del tablero o administrador del sistema'}, status=403)
 
-    is_requester_creator_or_global = (tablero.creador_id == request.user.id) or is_global_admin(request.user)
+    is_requester_creator_or_global = (tablero.creador_id == request.user.id) or request.user.is_superuser
     try:
         target_membership = TableroUsuario.objects.get(tablero_id=tablero_id, usuario_id=usuario_id)
         if target_membership.rol_en_tablero == 'Administrador' and not is_requester_creator_or_global:

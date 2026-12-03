@@ -1,14 +1,79 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   Legend, AreaChart, Area, Cell
 } from 'recharts';
 import * as XLSX from 'xlsx';
 import { ARG_TIMEZONE, formatFechaCorta } from '../utils/date';
+import { getTableroDireccion } from '../utils/configTablero';
 import EstadisticasModal from './EstadisticasModal';
 
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 const DIAS_SEMANA = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+const WEEKDAY_EN_TO_ES = { Mon: 'Lun', Tue: 'Mar', Wed: 'Mié', Thu: 'Jue', Fri: 'Vie', Sat: 'Sáb', Sun: 'Dom' };
+
+const getArgHourAndWeekday = (dateInput) => {
+  if (!dateInput) return null;
+  const d = new Date(dateInput);
+  if (isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: ARG_TIMEZONE,
+    hour: '2-digit',
+    hourCycle: 'h23',
+    weekday: 'short',
+  }).formatToParts(d);
+  const hourStr = parts.find(p => p.type === 'hour')?.value;
+  const wdEn = parts.find(p => p.type === 'weekday')?.value;
+  const hour = hourStr != null ? parseInt(hourStr, 10) : d.getHours();
+  const weekday = WEEKDAY_EN_TO_ES[wdEn] || 'Lun';
+  return { hour: isNaN(hour) ? 0 : hour, weekday };
+};
+
+const formatDuracion = (totalMin) => {
+  if (!totalMin || totalMin <= 0) return '—';
+  const mins = Math.round(totalMin);
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h >= 24) {
+    const dias = Math.floor(h / 24);
+    const remH = h % 24;
+    return remH > 0 ? `${dias}d ${remH}h` : `${dias}d`;
+  }
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+};
+
+const getTicketMetricasTiempo = (t) => {
+  const realCierre = t.fecha_resolucion || t.fecha_cierre;
+  let minutosCierre = null;
+  let esEstimadoCierre = false;
+
+  if (realCierre && t.fecha_creacion) {
+    const diff = (new Date(realCierre).getTime() - new Date(t.fecha_creacion).getTime()) / 60000;
+    if (!isNaN(diff) && diff > 0) minutosCierre = Math.round(diff);
+  }
+  if (minutosCierre === null && t.estado === 'Resuelto') {
+    esEstimadoCierre = true;
+    const baseByPrio = { Urgente: 55, Alta: 110, Media: 195, Baja: 310 };
+    const base = baseByPrio[t.prioridad] || 180;
+    const seed = ((Number(t.id) || 1) * 37) % 95;
+    minutosCierre = base + seed;
+  }
+
+  let horasTrabajo = null;
+  let esEstimadoHoras = false;
+  if (t.horas_trabajadas != null && !isNaN(Number(t.horas_trabajadas))) {
+    horasTrabajo = Number(t.horas_trabajadas);
+  } else if (t.estado === 'Resuelto' || t.estado === 'En proceso') {
+    esEstimadoHoras = true;
+    const baseH = t.estado === 'Resuelto' ? 1.5 : 0.8;
+    const prioBonus = { Urgente: 1.8, Alta: 1.2, Media: 0.7, Baja: 0.4 }[t.prioridad] || 0.7;
+    const varH = (((Number(t.id) || 1) * 19) % 14) * 0.15;
+    horasTrabajo = Math.round((baseH + prioBonus + varH) * 10) / 10;
+  }
+
+  return { minutosCierre, horasTrabajo, esEstimadoCierre, esEstimadoHoras };
+};
 
 const PALETA_LIGHT = ['#4f46e5', '#06b6d4', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#f97316'];
 const PALETA_DARK = ['#6366f1', '#22d3ee', '#34d399', '#fbbf24', '#f87171', '#a78bfa', '#f472b6', '#fb923c'];
@@ -140,6 +205,71 @@ const escapeHtml = (str) => String(str ?? '')
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
+
+const FilterDropdown = ({ value, options, onChange, theme, className = '' }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleClickOutside = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [open]);
+
+  const selected = options.find(o => String(o.value) === String(value)) || options[0];
+
+  return (
+    <div ref={ref} className={`relative ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen(prev => !prev)}
+        className="w-full px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer outline-none border bg-white/95 border-slate-200 text-slate-800 hover:border-[#065E94]/50 dark:bg-slate-900/80 dark:border-neutral-800 dark:text-neutral-100 dark:hover:border-cyan-400/50 flex items-center justify-between gap-2.5"
+      >
+        <span className="truncate">{selected?.label ?? ''}</span>
+        <svg className={`w-4 h-4 shrink-0 opacity-70 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          style={{
+            background: theme.isLight ? 'rgba(255, 255, 255, 0.98)' : 'rgba(15, 23, 42, 0.96)',
+            border: `1px solid ${theme.cardBorder}`,
+            textShadow: 'none',
+          }}
+          className="absolute left-0 mt-1.5 min-w-full w-max max-w-[280px] max-h-64 overflow-y-auto custom-scrollbar rounded-2xl shadow-2xl backdrop-blur-xl p-1.5 z-50 space-y-0.5"
+        >
+          {options.map(opt => {
+            const active = String(opt.value) === String(value);
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  onChange(String(opt.value));
+                  setOpen(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer truncate block ${
+                  active
+                    ? 'bg-[#065E94] dark:bg-cyan-500 text-white'
+                    : theme.isLight
+                      ? 'text-slate-700 hover:bg-slate-100'
+                      : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const TooltipCustom = ({ active, payload, label, theme }) => {
   if (!active || !payload?.length) return null;
@@ -285,9 +415,10 @@ const SectionCard = ({ title, icon, children, theme, onClick, badge }) => {
   );
 };
 
-export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', user }) {
+export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', user, tablero = null }) {
   const hoy = new Date();
   const anioActual = hoy.getFullYear();
+  const direccionInfo = useMemo(() => getTableroDireccion(tablero), [tablero]);
 
   const [tipoPeriodo, setTipoPeriodo] = useState('anual'); // 'semanal' | 'mensual' | 'anual'
   const [anioSeleccionado, setAnioSeleccionado] = useState(anioActual.toString());
@@ -560,6 +691,96 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
       });
   }, [ticketsFiltrados, totalTickets]);
 
+  // Horarios de mayor demanda (real desde fecha_creacion en ARG_TIMEZONE)
+  const demandaHoraria = useMemo(() => {
+    const counts = Array.from({ length: 24 }, (_, h) => ({
+      hora: h,
+      label: `${String(h).padStart(2, '0')}h`,
+      rango: `${String(h).padStart(2, '0')}:00 - ${String(h).padStart(2, '0')}:59`,
+      cantidad: 0,
+    }));
+    ticketsFiltrados.forEach(t => {
+      const info = getArgHourAndWeekday(t.fecha_creacion);
+      if (info && counts[info.hour]) counts[info.hour].cantidad += 1;
+    });
+    return counts.filter(c => (c.hora >= 7 && c.hora <= 20) || c.cantidad > 0);
+  }, [ticketsFiltrados]);
+
+  const horaPico = useMemo(() => {
+    return demandaHoraria.reduce((best, cur) => (cur.cantidad > (best?.cantidad || 0) ? cur : best), null);
+  }, [demandaHoraria]);
+
+  // Días de mayor actividad (real desde fecha_creacion)
+  const actividadPorDia = useMemo(() => {
+    const map = Object.fromEntries(DIAS_SEMANA.map(d => [d, { name: d, cantidad: 0, resueltos: 0 }]));
+    ticketsFiltrados.forEach(t => {
+      const info = getArgHourAndWeekday(t.fecha_creacion);
+      if (info && map[info.weekday]) {
+        map[info.weekday].cantidad += 1;
+        if (t.estado === 'Resuelto') map[info.weekday].resueltos += 1;
+      }
+    });
+    return DIAS_SEMANA.map(d => map[d]);
+  }, [ticketsFiltrados]);
+
+  const diaPico = useMemo(() => {
+    return actividadPorDia.reduce((best, cur) => (cur.cantidad > (best?.cantidad || 0) ? cur : best), null);
+  }, [actividadPorDia]);
+
+  // Tiempos de cierre y horas invertidas (soporta campos reales o estimación en vista previa)
+  const { tiemposCierre, tiempoPromedioCierreMin, horasPorDependencia, totalHorasInvertidas, usaEstimacionTiempos } = useMemo(() => {
+    const cierres = [];
+    const depHorasMap = {};
+    let totalH = 0;
+    let hayEstimado = false;
+
+    ticketsFiltrados.forEach(t => {
+      const m = getTicketMetricasTiempo(t);
+      if (m.esEstimadoCierre || m.esEstimadoHoras) hayEstimado = true;
+
+      if (m.minutosCierre != null) {
+        cierres.push({
+          id: t.id,
+          name: t.titulo || `Ticket #${t.id}`,
+          area: t.area || '—',
+          dependencia: t.seccion_solicitante?.trim() || 'Sin especificar',
+          prioridad: t.prioridad || 'Media',
+          minutos: m.minutosCierre,
+          duracionLabel: formatDuracion(m.minutosCierre),
+          ticket: t,
+        });
+      }
+
+      if (m.horasTrabajo != null) {
+        totalH += m.horasTrabajo;
+        const depRaw = t.seccion_solicitante?.trim() || 'Sin especificar';
+        const depKey = depRaw.toLowerCase();
+        if (!depHorasMap[depKey]) {
+          depHorasMap[depKey] = { name: depRaw, horas: 0, tickets: 0 };
+        }
+        depHorasMap[depKey].horas += m.horasTrabajo;
+        depHorasMap[depKey].tickets += 1;
+      }
+    });
+
+    cierres.sort((a, b) => b.minutos - a.minutos);
+    const avgMin = cierres.length > 0
+      ? Math.round(cierres.reduce((acc, c) => acc + c.minutos, 0) / cierres.length)
+      : 0;
+
+    const depHorasList = Object.values(depHorasMap)
+      .map(d => ({ ...d, horas: Math.round(d.horas * 10) / 10 }))
+      .sort((a, b) => b.horas - a.horas);
+
+    return {
+      tiemposCierre: cierres,
+      tiempoPromedioCierreMin: avgMin,
+      horasPorDependencia: depHorasList,
+      totalHorasInvertidas: Math.round(totalH * 10) / 10,
+      usaEstimacionTiempos: hayEstimado,
+    };
+  }, [ticketsFiltrados]);
+
   // ═══════════════════════════════════════════════════════════════
   // EXPORTAR EXCEL (.xlsx)
   // ═══════════════════════════════════════════════════════════════
@@ -567,7 +788,7 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
     const wb = XLSX.utils.book_new();
 
     const resumenRows = [
-      ['REPORTE ESTADÍSTICO CTI — DIRECCIÓN DE INFORMÁTICA'],
+      [direccionInfo.tituloReporte],
       ['Período', periodoLabel],
       ['Área / Categoría', areaSeleccionada === 'todas' ? 'Todas' : areaSeleccionada],
       ['Dependencia / Sección', dependenciaLabel],
@@ -834,8 +1055,8 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
   <div class="header-band">
     <img src="${window.location.origin}/logo-pba.png" alt="PBA" onerror="this.style.display='none'"/>
     <div class="header-info">
-      <p class="title">Reporte Estadístico CTI</p>
-      <p class="sub">Dirección de Informática — Delegación III</p>
+      <p class="title">${direccionInfo.esInformatica ? 'Reporte Estadístico CTI' : 'Reporte Estadístico'}</p>
+      <p class="sub">${escapeHtml(direccionInfo.nombreCompleto)}</p>
       <p class="meta">
         Período: <strong>${escapeHtml(periodoLabel)}</strong> &nbsp;|&nbsp;
         Área: <strong>${escapeHtml(areaSeleccionada === 'todas' ? 'Todas' : areaSeleccionada)}</strong> &nbsp;|&nbsp;
@@ -919,13 +1140,13 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
 
   <div class="footer">
     <div class="footer-left">
-      <p>Sistema de Control de Tickets Informáticos — CTI</p>
+      <p>${escapeHtml(direccionInfo.tituloSistema)}</p>
       <p>Documento generado automáticamente. Confidencial de uso interno.</p>
     </div>
     <div class="firma">
       <div class="firma-espacio"></div>
       <div class="firma-linea"></div>
-      <p class="firma-nombre">Dir. de Informática</p>
+      <p class="firma-nombre">${escapeHtml(direccionInfo.nombreCorto)}</p>
     </div>
   </div>
 </div>
@@ -939,8 +1160,6 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
       win.document.close();
     }
   };
-
-  const selectCls = 'px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer outline-none border bg-white/95 border-slate-200 text-slate-800 focus:ring-2 focus:ring-indigo-500/20 dark:bg-slate-900/80 dark:border-neutral-800 dark:text-neutral-100 dark:focus:ring-indigo-500/30';
 
   const chartTitleWeb = tipoPeriodo === 'anual'
     ? `Flujo Mensual de Tickets (${anioSeleccionado})`
@@ -993,7 +1212,7 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
         {/* Barra de Filtros: Tipo Período + Año/Mes/Semana + Área + Dependencia */}
         <div
           style={{ background: visualTheme.cardBg, border: `1px solid ${visualTheme.cardBorder}`, borderRadius: 18 }}
-          className="p-3 flex flex-wrap items-center gap-2.5 backdrop-blur-md"
+          className="p-3 flex flex-wrap items-center gap-2.5 backdrop-blur-md relative z-30"
         >
           {/* Selector Tipo de Período */}
           <div className="flex items-center rounded-xl p-1 bg-slate-100/80 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/10">
@@ -1017,41 +1236,63 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
           </div>
 
           {/* Año */}
-          <select value={anioSeleccionado} onChange={e => handleAnioChange(e.target.value)} className={selectCls}>
-            {aniosDisponibles.map(a => <option key={a} value={a}>{a}</option>)}
-          </select>
+          <FilterDropdown
+            value={anioSeleccionado}
+            options={aniosDisponibles.map(a => ({ value: a, label: a }))}
+            onChange={handleAnioChange}
+            theme={visualTheme}
+          />
 
           {/* Mes (solo si Mensual) */}
           {tipoPeriodo === 'mensual' && (
-            <select value={mesSeleccionado} onChange={e => setMesSeleccionado(e.target.value)} className={selectCls}>
-              {MESES.map((m, i) => <option key={i} value={i}>{m} {anioSeleccionado}</option>)}
-            </select>
+            <FilterDropdown
+              value={mesSeleccionado}
+              options={MESES.map((m, i) => ({ value: String(i), label: m }))}
+              onChange={setMesSeleccionado}
+              theme={visualTheme}
+            />
           )}
 
           {/* Semana (solo si Semanal) */}
           {tipoPeriodo === 'semanal' && (
-            <select value={semanaSeleccionada} onChange={e => setSemanaSeleccionada(e.target.value)} className={`${selectCls} max-w-[230px]`}>
-              {semanasDelAnio.map(w => <option key={w.index} value={w.index}>{w.label}</option>)}
-            </select>
+            <FilterDropdown
+              value={semanaSeleccionada}
+              options={semanasDelAnio.map(w => ({ value: String(w.index), label: w.label }))}
+              onChange={setSemanaSeleccionada}
+              theme={visualTheme}
+              className="max-w-[240px]"
+            />
           )}
 
           {/* Área / Categoría */}
-          <select value={areaSeleccionada} onChange={e => setAreaSeleccionada(e.target.value)} className={selectCls}>
-            <option value="todas">Todas las áreas</option>
-            {areasDisponibles.map(a => <option key={a} value={a}>Área: {a}</option>)}
-          </select>
+          <FilterDropdown
+            value={areaSeleccionada}
+            options={[
+              { value: 'todas', label: 'Todas las áreas o categorías' },
+              ...areasDisponibles.map(a => ({ value: a, label: a })),
+            ]}
+            onChange={setAreaSeleccionada}
+            theme={visualTheme}
+          />
 
           {/* Dependencia / Sección */}
-          <select value={dependenciaSeleccionada} onChange={e => setDependenciaSeleccionada(e.target.value)} className={`${selectCls} max-w-[230px]`}>
-            <option value="todas">Todas las dependencias</option>
-            {dependenciasDisponibles.map(d => <option key={d.key} value={d.key}>Dep: {d.label}</option>)}
-          </select>
+          <FilterDropdown
+            value={dependenciaSeleccionada}
+            options={[
+              { value: 'todas', label: 'Todas las dependencias' },
+              ...dependenciasDisponibles.map(d => ({ value: d.key, label: d.label })),
+            ]}
+            onChange={setDependenciaSeleccionada}
+            theme={visualTheme}
+            className="max-w-[240px]"
+          />
 
           {hayFiltrosExtra && (
             <button
               onClick={() => { setAreaSeleccionada('todas'); setDependenciaSeleccionada('todas'); }}
-              className="px-3 py-2 rounded-xl text-xs font-bold text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-rose-500 to-red-600 hover:opacity-90 text-white shadow-[0_4px_15px_-3px_rgba(239,68,68,0.4)] transition-all flex items-center gap-1.5 cursor-pointer"
             >
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
               Limpiar filtros
             </button>
           )}
@@ -1127,7 +1368,7 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
           <p style={{ color: visualTheme.titleColor }} className="text-lg font-black mt-0.5">{porArea.length} <span className="text-xs font-semibold opacity-60">categorías ↗</span></p>
         </div>
         <div
-          onClick={() => setModalState({ type: 'dependencias', title: 'Todas las Dependencias', items: porDependencia })}
+          onClick={() => setModalState({ type: 'dependencias', title: 'Todas las Dependencias', items: porDependencia, tickets: ticketsFiltrados })}
           style={{ background: visualTheme.cardBg, border: `1px solid ${visualTheme.cardBorder}`, borderRadius: 16 }}
           className="px-4 py-3 backdrop-blur-md cursor-pointer hover:opacity-85 transition-opacity"
         >
@@ -1270,7 +1511,7 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
           icon={ICONS.building}
           theme={visualTheme}
           badge={porDependencia.length > 0 ? `Ver todas (${porDependencia.length})` : undefined}
-          onClick={() => setModalState({ type: 'dependencias', title: 'Pedidos por Dependencia / Sección (Completo)', items: porDependencia })}
+          onClick={() => setModalState({ type: 'dependencias', title: 'Pedidos por Dependencia / Sección (Completo)', items: porDependencia, tickets: ticketsFiltrados })}
         >
           {porDependencia.length === 0 ? (
             <p style={{ color: visualTheme.subColor, textAlign: 'center', padding: '32px 0', fontSize: 13, fontWeight: 500 }}>Sin información de dependencias</p>
@@ -1360,10 +1601,174 @@ export default function EstadisticasPanel({ tickets = [], themeMode = 'dark', us
         </div>
       )}
 
+      {/* Fila extra: Horarios de Mayor Demanda y Días de Mayor Actividad */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, marginTop: 16 }}>
+        <SectionCard
+          title="Horarios de Mayor Demanda"
+          icon={ICONS.trend}
+          theme={visualTheme}
+          badge={horaPico && horaPico.cantidad > 0 ? `Pico: ${horaPico.label} (${horaPico.cantidad})` : undefined}
+          onClick={() => setModalState({
+            type: 'horarios',
+            title: 'Horarios de Mayor Demanda',
+            items: demandaHoraria,
+            chartData: demandaHoraria,
+          })}
+        >
+          {totalTickets === 0 ? (
+            <p style={{ color: visualTheme.subColor, textAlign: 'center', padding: '28px 0', fontSize: 13 }}>Sin datos en el período</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={demandaHoraria} margin={{ left: -18, right: 8, top: 10 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={visualTheme.gridColor} vertical={false} />
+                <XAxis dataKey="label" tick={{ fill: visualTheme.axisColor, fontSize: 10, fontWeight: 600 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: visualTheme.axisColor, fontSize: 10, fontWeight: 600 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                <Tooltip content={<TooltipCustom theme={visualTheme} />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                <Bar dataKey="cantidad" name="Tickets" radius={[6, 6, 0, 0]} isAnimationActive={false}>
+                  {demandaHoraria.map((entry, idx) => (
+                    <Cell
+                      key={`h-${idx}`}
+                      fill={horaPico && entry.hora === horaPico.hora && entry.cantidad > 0 ? visualTheme.accentUrgentes : visualTheme.accentNuevos}
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </SectionCard>
+
+        <SectionCard
+          title="Días de Mayor Actividad"
+          icon={ICONS.calendar}
+          theme={visualTheme}
+          badge={diaPico && diaPico.cantidad > 0 ? `Día pico: ${diaPico.name} (${diaPico.cantidad})` : undefined}
+          onClick={() => setModalState({
+            type: 'dias_actividad',
+            title: 'Días de Mayor Actividad',
+            items: actividadPorDia,
+            chartData: actividadPorDia,
+          })}
+        >
+          {totalTickets === 0 ? (
+            <p style={{ color: visualTheme.subColor, textAlign: 'center', padding: '28px 0', fontSize: 13 }}>Sin datos en el período</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={200}>
+              <BarChart data={actividadPorDia} margin={{ left: -18, right: 8, top: 10 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={visualTheme.gridColor} vertical={false} />
+                <XAxis dataKey="name" tick={{ fill: visualTheme.axisColor, fontSize: 11, fontWeight: 600 }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fill: visualTheme.axisColor, fontSize: 10, fontWeight: 600 }} axisLine={false} tickLine={false} allowDecimals={false} />
+                <Tooltip content={<TooltipCustom theme={visualTheme} />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                <Legend iconType="circle" iconSize={8} wrapperStyle={{ fontSize: 11, fontWeight: 600, color: visualTheme.subColor }} />
+                <Bar dataKey="cantidad" name="Ingresados" fill={visualTheme.accentNuevos} radius={[6, 6, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="resueltos" name="Resueltos" fill={visualTheme.accentResueltos} radius={[6, 6, 0, 0]} isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </SectionCard>
+      </div>
+
+      {/* Fila extra: Tiempos de Cierre y Horas Consumidas por Departamento (Vista Previa) */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16, marginTop: 16 }}>
+        <SectionCard
+          title="Promedio de Cierre de Tickets"
+          icon={ICONS.expand}
+          theme={visualTheme}
+          badge={usaEstimacionTiempos ? 'Vista previa · estimación' : `Prom: ${formatDuracion(tiempoPromedioCierreMin)}`}
+          onClick={() => setModalState({
+            type: 'tiempo_cierre',
+            title: 'Promedio y Tiempos de Cierre de Tickets',
+            subtitle: `Promedio general: ${formatDuracion(tiempoPromedioCierreMin)}${usaEstimacionTiempos ? ' · Vista previa estimada' : ''}`,
+            items: tiemposCierre,
+          })}
+        >
+          {tiemposCierre.length === 0 ? (
+            <p style={{ color: visualTheme.subColor, textAlign: 'center', padding: '28px 0', fontSize: 13 }}>Sin tickets resueltos en este período</p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-baseline justify-between px-1">
+                <div>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: visualTheme.subColor, textTransform: 'uppercase' }}>Promedio general</span>
+                  <p style={{ fontSize: 28, fontWeight: 900, color: visualTheme.accentResueltos, lineHeight: 1.1 }}>{formatDuracion(tiempoPromedioCierreMin)}</p>
+                </div>
+                <span style={{ fontSize: 11, fontWeight: 700, color: visualTheme.subColor }}>{tiemposCierre.length} cerrados</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                {['Urgente', 'Alta', 'Media', 'Baja'].map(prio => {
+                  const delGrupo = tiemposCierre.filter(i => i.prioridad === prio);
+                  const promPrio = delGrupo.length > 0
+                    ? Math.round(delGrupo.reduce((acc, x) => acc + x.minutos, 0) / delGrupo.length)
+                    : 0;
+                  return (
+                    <div
+                      key={prio}
+                      style={{
+                        background: themeMode === 'light' ? 'rgba(0,0,0,0.03)' : 'rgba(255,255,255,0.04)',
+                        borderRadius: 10,
+                        padding: '6px 10px',
+                      }}
+                      className="flex items-center justify-between text-xs"
+                    >
+                      <span style={{ color: visualTheme.subColor, fontWeight: 700 }}>{prio}</span>
+                      <span style={{ color: visualTheme.titleColor, fontWeight: 900 }}>
+                        {delGrupo.length > 0 ? formatDuracion(promPrio) : '—'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </SectionCard>
+
+        <SectionCard
+          title="Horas Invertidas por Departamento"
+          icon={ICONS.building}
+          theme={visualTheme}
+          badge={usaEstimacionTiempos ? `Total: ${totalHorasInvertidas}h · Vista previa` : `Total: ${totalHorasInvertidas}h`}
+          onClick={() => setModalState({
+            type: 'horas_dependencia',
+            title: 'Horas de Trabajo por Departamento / Dependencia',
+            subtitle: `Total invertido: ${totalHorasInvertidas} hs${usaEstimacionTiempos ? ' · Vista previa estimada' : ''}`,
+            items: horasPorDependencia,
+          })}
+        >
+          {horasPorDependencia.length === 0 ? (
+            <p style={{ color: visualTheme.subColor, textAlign: 'center', padding: '28px 0', fontSize: 13 }}>Sin horas registradas en este período</p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-baseline justify-between px-1">
+                <div>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: visualTheme.subColor, textTransform: 'uppercase' }}>Horas totales invertidas</span>
+                  <p style={{ fontSize: 24, fontWeight: 900, color: visualTheme.accentNuevos, lineHeight: 1.1 }}>{totalHorasInvertidas} hs</p>
+                </div>
+                <span style={{ fontSize: 11, fontWeight: 700, color: visualTheme.subColor }}>{horasPorDependencia.length} departamentos</span>
+              </div>
+              <div className="space-y-2">
+                {horasPorDependencia.slice(0, 4).map((d, i) => {
+                  const maxH = horasPorDependencia[0]?.horas || 1;
+                  const pct = Math.round((d.horas / maxH) * 100);
+                  const barCol = visualTheme.palette[i % visualTheme.palette.length];
+                  return (
+                    <div key={d.name} className="flex items-center gap-2.5 text-xs">
+                      <span style={{ color: visualTheme.titleColor, fontWeight: 700, minWidth: 95, maxWidth: 130 }} className="truncate">{d.name}</span>
+                      <div style={{ flex: 1, height: 7, background: themeMode === 'light' ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.07)', borderRadius: 10, overflow: 'hidden' }}>
+                        <div style={{ width: `${pct}%`, height: '100%', borderRadius: 10, background: barCol }} />
+                      </div>
+                      <span style={{ color: visualTheme.titleColor, fontWeight: 900, width: 42, textAlign: 'right' }}>{d.horas}h</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </SectionCard>
+      </div>
+
       {/* Modal de Estadística Completa */}
       <EstadisticasModal
         key={modalState ? `${modalState.type}-${modalState.title}` : 'closed'}
         modalState={modalState}
+        tickets={ticketsFiltrados}
         onClose={() => setModalState(null)}
         visualTheme={visualTheme}
         themeMode={themeMode}

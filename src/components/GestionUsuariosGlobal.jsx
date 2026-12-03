@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api';
 
-export default function GestionUsuariosGlobal({ isOpen, onClose }) {
+export default function GestionUsuariosGlobal({ isOpen, onClose, currentUser }) {
   const [usuarios, setUsuarios] = useState([]);
   const [roles, setRoles] = useState([]);
   const [formUsuario, setFormUsuario] = useState({
@@ -17,6 +17,19 @@ export default function GestionUsuariosGlobal({ isOpen, onClose }) {
   const [resetSuccessData, setResetSuccessData] = useState(null);
   const [copiado, setCopiado] = useState(false);
   const [busqueda, setBusqueda] = useState('');
+
+  const actor = currentUser || (() => {
+    try {
+      return JSON.parse(localStorage.getItem('user') || 'null');
+    } catch {
+      return null;
+    }
+  })();
+  const esSuperadmin = Boolean(actor?.is_superuser);
+  const adminRole = roles.find(r => (r.nombre || '').toLowerCase() === 'administrador');
+  const rolesAsignables = esSuperadmin
+    ? roles
+    : roles.filter(r => (r.nombre || '').toLowerCase() !== 'administrador');
 
   const fetchUsuarios = async () => {
     if (!isOpen) return;
@@ -97,7 +110,24 @@ export default function GestionUsuariosGlobal({ isOpen, onClose }) {
     if (error) {
       alert('Error al guardar los cambios en la base de datos.');
       fetchUsuarios();
+    } else {
+      fetchUsuarios();
     }
+  };
+
+  const handleToggleAdmin = async (u) => {
+    if (!esSuperadmin || !adminRole || u.is_superuser) return;
+    const currentRoles = Array.isArray(u.roles) ? u.roles : [];
+    const yaEsAdmin = currentRoles.includes(adminRole.id);
+    const nuevosRoles = yaEsAdmin
+      ? currentRoles.filter(rId => rId !== adminRole.id)
+      : [...currentRoles, adminRole.id];
+
+    const { error } = await api.usuarios.update(u.id, { roles: nuevosRoles });
+    if (error) {
+      alert('Error al actualizar el rol Administrador.');
+    }
+    await fetchUsuarios();
   };
 
   const handleEliminarUsuario = async () => {
@@ -199,24 +229,37 @@ export default function GestionUsuariosGlobal({ isOpen, onClose }) {
             <div>
               <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-2">Roles</label>
               <div className="flex flex-wrap gap-2">
-                {roles.map(rol => (
-                  <label key={rol.id} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formUsuario.roles.includes(rol.id)}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setFormUsuario({ ...formUsuario, roles: [...formUsuario.roles, rol.id] });
-                        } else {
-                          setFormUsuario({ ...formUsuario, roles: formUsuario.roles.filter(r => r !== rol.id) });
-                        }
-                      }}
-                      className="rounded border-slate-300 text-[#065E94] focus:ring-[#065E94]"
-                    />
-                    <span className="text-sm text-slate-700 dark:text-neutral-300">{rol.nombre}</span>
-                  </label>
-                ))}
-                {roles.length === 0 && <span className="text-xs text-slate-400">No hay roles creados</span>}
+                {rolesAsignables.map(rol => {
+                  const esRolAdmin = (rol.nombre || '').toLowerCase() === 'administrador';
+                  return (
+                    <label
+                      key={rol.id}
+                      className={`flex items-center gap-2 cursor-pointer px-2.5 py-1 rounded-lg border transition-colors ${
+                        esRolAdmin
+                          ? 'border-indigo-200 dark:border-indigo-700/50 bg-indigo-50/70 dark:bg-indigo-900/20'
+                          : 'border-transparent'
+                      }`}
+                      title={esRolAdmin ? 'Permite gestionar usuarios y ver estadísticas en sus tableros' : undefined}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={formUsuario.roles.includes(rol.id)}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setFormUsuario({ ...formUsuario, roles: [...formUsuario.roles, rol.id] });
+                          } else {
+                            setFormUsuario({ ...formUsuario, roles: formUsuario.roles.filter(r => r !== rol.id) });
+                          }
+                        }}
+                        className="rounded border-slate-300 text-[#065E94] focus:ring-[#065E94]"
+                      />
+                      <span className={`text-sm ${esRolAdmin ? 'font-bold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-neutral-300'}`}>
+                        {rol.nombre}
+                      </span>
+                    </label>
+                  );
+                })}
+                {rolesAsignables.length === 0 && <span className="text-xs text-slate-400">No hay roles creados</span>}
               </div>
             </div>
 
@@ -288,7 +331,7 @@ export default function GestionUsuariosGlobal({ isOpen, onClose }) {
                         <div className="flex flex-col gap-1">
                           <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Roles</label>
                           <div className="flex flex-wrap gap-2">
-                            {roles.map(rol => (
+                            {rolesAsignables.map(rol => (
                               <label key={rol.id} className="flex items-center gap-2 cursor-pointer">
                                 <input
                                   type="checkbox"
@@ -330,21 +373,42 @@ export default function GestionUsuariosGlobal({ isOpen, onClose }) {
                       <div className="flex flex-col gap-2">
                         <div className="font-extrabold text-slate-800 dark:text-white text-base flex items-center gap-2 flex-wrap">
                           <span>{u.nombre} {u.apellido}</span>
-                          <button onClick={() => iniciarEdicion(u)} className="text-slate-400 hover:text-[#065E94] dark:hover:text-blue-400 p-1 rounded-md transition-colors" title="Editar usuario">
-                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
-                          </button>
-                          <button
-                            onClick={() => abrirModalReset(u)}
-                            className="text-slate-400 hover:text-amber-500 dark:hover:text-amber-400 p-1 rounded-md transition-colors"
-                            title="Blanquear / Restablecer Contraseña"
-                          >
-                            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                            </svg>
-                          </button>
+                          {(!u.is_superuser || esSuperadmin) && (
+                            <>
+                              <button onClick={() => iniciarEdicion(u)} className="text-slate-400 hover:text-[#065E94] dark:hover:text-blue-400 p-1 rounded-md transition-colors" title="Editar usuario">
+                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
+                              </button>
+                              <button
+                                onClick={() => abrirModalReset(u)}
+                                className="text-slate-400 hover:text-amber-500 dark:hover:text-amber-400 p-1 rounded-md transition-colors"
+                                title="Blanquear / Restablecer Contraseña"
+                              >
+                                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+                                </svg>
+                              </button>
+                            </>
+                          )}
                           {u.is_superuser && (
                             <span className="text-[9px] uppercase font-black text-amber-500 bg-amber-50 dark:bg-amber-900/30 px-2 py-0.5 rounded-full">Superadmin</span>
                           )}
+                          {esSuperadmin && !u.is_superuser && adminRole && (() => {
+                            const esAdmin = (u.roles || []).includes(adminRole.id);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleAdmin(u)}
+                                className={`text-[10px] uppercase font-bold px-2.5 py-0.5 rounded-full border transition-all ${
+                                  esAdmin
+                                    ? 'bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700/60 hover:bg-indigo-200 dark:hover:bg-indigo-900/60'
+                                    : 'bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-white/10 hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 dark:hover:bg-indigo-900/30 dark:hover:text-indigo-300'
+                                }`}
+                                title={esAdmin ? 'Quitar rol Administrador (Gestión de Usuarios y Estadísticas)' : 'Dar rol Administrador (Gestión de Usuarios y Estadísticas)'}
+                              >
+                                {esAdmin ? '✓ Admin' : '+ Hacer Admin'}
+                              </button>
+                            );
+                          })()}
                           {u.debe_cambiar_password && (
                             <span className="text-[9px] uppercase font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 rounded-full border border-amber-300 dark:border-amber-700/50 inline-flex items-center gap-1" title="El usuario debe cambiar su contraseña al iniciar sesión">
                               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
@@ -370,26 +434,28 @@ export default function GestionUsuariosGlobal({ isOpen, onClose }) {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => abrirModalReset(u)}
-                      className="text-slate-300 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30 p-2 rounded-lg transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 shrink-0"
-                      title="Blanquear contraseña"
-                    >
-                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-                      </svg>
-                    </button>
-                    <button
-                      onClick={() => setUsuarioAEliminar(u)}
-                      className="text-slate-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 p-2 rounded-lg transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 shrink-0"
-                      title="Eliminar Usuario"
-                    >
-                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                      </svg>
-                    </button>
-                  </div>
+                  {(!u.is_superuser || esSuperadmin) && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => abrirModalReset(u)}
+                        className="text-slate-300 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30 p-2 rounded-lg transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 shrink-0"
+                        title="Blanquear contraseña"
+                      >
+                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+                        </svg>
+                      </button>
+                      <button
+                        onClick={() => setUsuarioAEliminar(u)}
+                        className="text-slate-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 p-2 rounded-lg transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100 shrink-0"
+                        title="Eliminar Usuario"
+                      >
+                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                        </svg>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))
             )}

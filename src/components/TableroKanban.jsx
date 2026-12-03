@@ -4,8 +4,8 @@ import { createPortal } from 'react-dom';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { parseTableroConfig } from '../utils/configTablero';
-import { formatFechaHora, formatFechaHoraLarga, formatFechaCorta, formatFecha } from '../utils/date';
+import { parseTableroConfig, getTableroDireccion, getTableroAreas, getTableroDependencias } from '../utils/configTablero';
+import { formatFechaHora, formatFechaHoraLarga, formatFechaCorta, formatFecha, formatMinutosLegibles, calcularTiempoResolucionNeto } from '../utils/date';
 import { enviarNotificacionesBatch, buildSolicitanteHtml } from '../utils/mailNotificationService';
 import EstadisticasPanel from './EstadisticasPanel';
 
@@ -48,7 +48,8 @@ const getPermisosByUser = (u, tablero) => {
     ? u.roles_detalle.map(r => (r?.nombre || '').toLowerCase())
     : [];
   const legacyRol = (u?.rol || '').toLowerCase();
-  const isGlobalAdmin = !!(u?.is_superuser || rolesNombres.includes('administrador') || legacyRol === 'administrador');
+  const isSuperadmin = !!u?.is_superuser;
+  const isGlobalAdminRole = !!(rolesNombres.includes('administrador') || legacyRol === 'administrador');
   const isCreator = !!(tablero && (
     String(tablero.creador) === String(u?.id) ||
     String(tablero.creador_id) === String(u?.id) ||
@@ -56,7 +57,7 @@ const getPermisosByUser = (u, tablero) => {
   ));
   const isBoardAdmin = (u?.rol_en_tablero || '').toLowerCase() === 'administrador';
 
-  if (isGlobalAdmin || isCreator || isBoardAdmin) {
+  if (isSuperadmin || isCreator || isBoardAdmin) {
     return PERMISOS_ADMIN;
   }
 
@@ -75,6 +76,7 @@ const getPermisosByUser = (u, tablero) => {
 
   return {
     ...basePerms,
+    ver_estadisticas: isGlobalAdminRole ? true : !!basePerms.ver_estadisticas,
     gestionar_usuarios: false
   };
 };
@@ -319,6 +321,195 @@ const TicketCard = React.memo(({ ticket, index, onClick, isReadOnly, numeroTicke
   );
 });
 
+const RoundedSelect = ({ value, options, onChange, placeholder = 'Seleccionar...', disabled = false, required = false }) => {
+  const [open, setOpen] = React.useState(false);
+  const [coords, setCoords] = React.useState({ top: 0, left: 0, width: 0 });
+  const ref = React.useRef(null);
+  const menuRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const updatePos = () => {
+      if (ref.current) {
+        const r = ref.current.getBoundingClientRect();
+        setCoords({ top: r.bottom + 6, left: r.left, width: r.width });
+      }
+    };
+    updatePos();
+    const handleOut = (e) => {
+      if (ref.current?.contains(e.target) || menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', handleOut);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOut);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
+  }, [open]);
+
+  const selected = options.find(o => String(o.value) === String(value));
+
+  return (
+    <div ref={ref} className="relative">
+      {required && (
+        <input
+          tabIndex={-1}
+          aria-hidden="true"
+          required
+          value={value || ''}
+          onChange={() => {}}
+          className="sr-only"
+        />
+      )}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => !disabled && setOpen(prev => !prev)}
+        className="w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none transition-all shadow-sm dark:shadow-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-between gap-2 text-left"
+      >
+        <span className={`truncate ${selected ? '' : 'text-slate-400 dark:text-slate-500'}`}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <svg className={`w-4 h-4 shrink-0 opacity-60 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {open && !disabled && createPortal(
+        <div
+          ref={menuRef}
+          style={{ position: 'fixed', top: coords.top, left: coords.left, width: coords.width }}
+          className="max-h-52 overflow-y-auto custom-scrollbar rounded-2xl border border-slate-200 dark:border-[var(--border-accent)] bg-white dark:bg-slate-900 shadow-2xl p-1.5 z-[9999] space-y-0.5"
+        >
+          {options.map(opt => {
+            const active = String(opt.value) === String(value);
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer truncate block ${
+                  active
+                    ? 'bg-[#065E94] dark:bg-cyan-500 text-white font-semibold'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+};
+
+const ComboInput = ({ value, options = [], onChange, placeholder = '', disabled = false, required = false }) => {
+  const [open, setOpen] = React.useState(false);
+  const [coords, setCoords] = React.useState({ top: 0, left: 0, width: 0 });
+  const ref = React.useRef(null);
+  const menuRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const updatePos = () => {
+      if (ref.current) {
+        const r = ref.current.getBoundingClientRect();
+        setCoords({ top: r.bottom + 6, left: r.left, width: r.width });
+      }
+    };
+    updatePos();
+    const handleOut = (e) => {
+      if (ref.current?.contains(e.target) || menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', handleOut);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOut);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
+  }, [open]);
+
+  const q = (value || '').trim().toLowerCase();
+  const filtered = q
+    ? options.filter(opt => opt.toLowerCase().includes(q))
+    : options;
+
+  return (
+    <div ref={ref} className="relative">
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          required={required}
+          value={value || ''}
+          disabled={disabled}
+          onFocus={() => options.length > 0 && !disabled && setOpen(true)}
+          onChange={e => {
+            onChange(e.target.value);
+            if (options.length > 0 && !open) setOpen(true);
+          }}
+          className={`w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 ${options.length > 0 ? 'pr-9' : ''} text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none transition-all shadow-sm dark:shadow-none`}
+          placeholder={placeholder}
+        />
+        {options.length > 0 && (
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={disabled}
+            onClick={() => !disabled && setOpen(prev => !prev)}
+            className="absolute right-2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer disabled:opacity-40"
+            title="Elegir dependencia guardada"
+          >
+            <svg className={`w-4 h-4 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+        )}
+      </div>
+
+      {open && !disabled && filtered.length > 0 && createPortal(
+        <div
+          ref={menuRef}
+          style={{ position: 'fixed', top: coords.top, left: coords.left, width: coords.width }}
+          className="max-h-48 overflow-y-auto custom-scrollbar rounded-2xl border border-slate-200 dark:border-[var(--border-accent)] bg-white dark:bg-slate-900 shadow-2xl p-1.5 z-[9999] space-y-0.5"
+        >
+          {filtered.map(opt => {
+            const active = opt.toLowerCase() === q;
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => {
+                  onChange(opt);
+                  setOpen(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer truncate block ${
+                  active
+                    ? 'bg-[#065E94] dark:bg-cyan-500 text-white font-semibold'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
+                }`}
+              >
+                {opt}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+};
+
 const TicketForm = ({ initialConfig, onSubmit, onCancel, user, usuarios, tipoTablero, setTicketAEliminar, setModalOpen, columnasActivas = [], tableroActual }) => {
   const [localConfig, setLocalConfig] = React.useState(initialConfig);
   const [tipoElegido, setTipoElegido] = React.useState(
@@ -332,6 +523,18 @@ const TicketForm = ({ initialConfig, onSubmit, onCancel, user, usuarios, tipoTab
   const misPermisos = React.useMemo(() => {
     return getPermisosByUser(currentUserInBoard, initialConfig?.tablero || tableroActual);
   }, [currentUserInBoard, initialConfig?.tablero, tableroActual]);
+
+  const areasTablero = React.useMemo(() => {
+    const base = getTableroAreas(initialConfig?.tablero || tableroActual);
+    if (localConfig.area && !base.includes(localConfig.area)) {
+      return [...base, localConfig.area];
+    }
+    return base;
+  }, [initialConfig?.tablero, tableroActual, localConfig.area]);
+
+  const dependenciasTablero = React.useMemo(() => {
+    return getTableroDependencias(initialConfig?.tablero || tableroActual);
+  }, [initialConfig?.tablero, tableroActual]);
 
   const isInputDisabled = localConfig.id ? !misPermisos.editar_tickets : !misPermisos.crear_tickets;
 
@@ -532,7 +735,13 @@ const TicketForm = ({ initialConfig, onSubmit, onCancel, user, usuarios, tipoTab
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-1.5 truncate" title="Sección / Dependencia">Dependencia / Sección</label>
-                  <input type="text" value={localConfig.seccion_solicitante} onChange={e => setLocalConfig({ ...localConfig, seccion_solicitante: e.target.value })} className="w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none transition-all shadow-sm dark:shadow-none" placeholder="Ej. Compras, RRHH..." disabled={isInputDisabled} />
+                  <ComboInput
+                    value={localConfig.seccion_solicitante}
+                    options={dependenciasTablero}
+                    onChange={val => setLocalConfig({ ...localConfig, seccion_solicitante: val })}
+                    placeholder="Ej. Compras, RRHH..."
+                    disabled={isInputDisabled}
+                  />
                 </div>
               </div>
 
@@ -546,30 +755,38 @@ const TicketForm = ({ initialConfig, onSubmit, onCancel, user, usuarios, tipoTab
               <div className={`grid grid-cols-1 ${localConfig.id ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-1.5 truncate">Prioridad</label>
-                  <select value={localConfig.prioridad} onChange={e => setLocalConfig({ ...localConfig, prioridad: e.target.value })} className="w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none shadow-sm dark:shadow-none cursor-pointer" disabled={isInputDisabled}>
-                    <option value="Baja">Baja</option>
-                    <option value="Media">Media</option>
-                    <option value="Alta">Alta</option>
-                    <option value="Urgente">Urgente</option>
-                  </select>
+                  <RoundedSelect
+                    disabled={isInputDisabled}
+                    value={localConfig.prioridad}
+                    onChange={val => setLocalConfig({ ...localConfig, prioridad: val })}
+                    options={[
+                      { value: 'Baja', label: 'Baja' },
+                      { value: 'Media', label: 'Media' },
+                      { value: 'Alta', label: 'Alta' },
+                      { value: 'Urgente', label: 'Urgente' },
+                    ]}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-1.5 truncate">Área</label>
-                  <select required={tipoTablero !== 'Personal' && localConfig.prioridad !== 'Nota'} value={localConfig.area} onChange={e => setLocalConfig({ ...localConfig, area: e.target.value })} className="w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none transition-all shadow-sm dark:shadow-none cursor-pointer" disabled={isInputDisabled}>
-                    <option value="" disabled>Seleccione un área...</option>
-                    <option value="Soporte">Soporte</option>
-                    <option value="Redes">Redes</option>
-                    <option value="Desarrollo">Desarrollo</option>
-                  </select>
+                  <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-1.5 truncate">Área / Categoría</label>
+                  <ComboInput
+                    required={tipoTablero !== 'Personal' && localConfig.prioridad !== 'Nota'}
+                    disabled={isInputDisabled}
+                    value={localConfig.area}
+                    placeholder="Seleccione o escriba un área/categoría"
+                    onChange={val => setLocalConfig({ ...localConfig, area: val })}
+                    options={areasTablero}
+                  />
                 </div>
                 {localConfig.id && columnasActivas && columnasActivas.length > 0 && (
                   <div>
                     <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-1.5 truncate">Columna / Estado</label>
-                    <select value={localConfig.estado || (columnasActivas[0] || 'Solicitud')} onChange={e => setLocalConfig({ ...localConfig, estado: e.target.value })} className="w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none transition-all shadow-sm dark:shadow-none cursor-pointer" disabled={isInputDisabled}>
-                      {columnasActivas.map(col => (
-                        <option key={col} value={col}>{col}</option>
-                      ))}
-                    </select>
+                    <RoundedSelect
+                      disabled={isInputDisabled}
+                      value={localConfig.estado || (columnasActivas[0] || 'Solicitud')}
+                      onChange={val => setLocalConfig({ ...localConfig, estado: val })}
+                      options={columnasActivas.map(col => ({ value: col, label: col }))}
+                    />
                   </div>
                 )}
               </div>
@@ -579,12 +796,17 @@ const TicketForm = ({ initialConfig, onSubmit, onCancel, user, usuarios, tipoTab
           {tipoTablero === 'Personal' && localConfig.prioridad !== 'Nota' && (
             <div>
               <label className="block text-xs font-bold text-slate-500 dark:text-neutral-400 uppercase tracking-widest mb-1.5 truncate">Prioridad</label>
-              <select value={localConfig.prioridad} onChange={e => setLocalConfig({ ...localConfig, prioridad: e.target.value })} className="w-full bg-white border border-slate-200 dark:border-[var(--border-accent)] dark:bg-[var(--bg-main)] dark:text-white rounded-xl p-2.5 text-sm focus:ring-2 focus:ring-[#065E94]/50 outline-none shadow-sm dark:shadow-none cursor-pointer" disabled={isInputDisabled}>
-                <option value="Baja">Baja</option>
-                <option value="Media">Media</option>
-                <option value="Alta">Alta</option>
-                <option value="Urgente">Urgente</option>
-              </select>
+              <RoundedSelect
+                disabled={isInputDisabled}
+                value={localConfig.prioridad}
+                onChange={val => setLocalConfig({ ...localConfig, prioridad: val })}
+                options={[
+                  { value: 'Baja', label: 'Baja' },
+                  { value: 'Media', label: 'Media' },
+                  { value: 'Alta', label: 'Alta' },
+                  { value: 'Urgente', label: 'Urgente' },
+                ]}
+              />
             </div>
           )}
 
@@ -679,6 +901,17 @@ export default function TableroKanban() {
   const [departamentoActivo, setDepartamentoActivo] = useState(DEPARTAMENTOS[0]);
 
   const [tableroActual, setTableroActual] = useState(null);
+  const direccionTablero = useMemo(() => getTableroDireccion(tableroActual), [tableroActual]);
+  const [paginaColumnas, setPaginaColumnas] = useState(0);
+  const [isDraggingTicket, setIsDraggingTicket] = useState(false);
+  const [ticketParaMoverCol, setTicketParaMoverCol] = useState(null);
+  const [isDesktop, setIsDesktop] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : true));
+
+  useEffect(() => {
+    const onResize = () => setIsDesktop(window.innerWidth >= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [menuResponsiveAbierto, setMenuResponsiveAbierto] = useState(false);
   const [mostrarBuscadorMobile, setMostrarBuscadorMobile] = useState(false);
   const [mostrarNotificacionesDropdown, setMostrarNotificacionesDropdown] = useState(false);
@@ -865,30 +1098,36 @@ export default function TableroKanban() {
   };
 
   const handleCommentKeyDown = (e, targetType) => {
-    if (!mentionState.active || mentionState.target !== targetType) return;
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setMentionState(prev => ({
-        ...prev,
-        index: (prev.index + 1) % Math.max(1, filteredMentionUsers.length)
-      }));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setMentionState(prev => ({
-        ...prev,
-        index: (prev.index - 1 + filteredMentionUsers.length) % Math.max(1, filteredMentionUsers.length)
-      }));
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
-      if (filteredMentionUsers.length > 0) {
+    if (mentionState.active && mentionState.target === targetType) {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
-        e.stopPropagation();
-        const userToSelect = filteredMentionUsers[mentionState.index] || filteredMentionUsers[0];
-        handleSelectMentionUser(userToSelect, targetType);
+        setMentionState(prev => ({
+          ...prev,
+          index: (prev.index + 1) % Math.max(1, filteredMentionUsers.length)
+        }));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionState(prev => ({
+          ...prev,
+          index: (prev.index - 1 + filteredMentionUsers.length) % Math.max(1, filteredMentionUsers.length)
+        }));
+      } else if (e.key === 'Enter' || e.key === 'Tab') {
+        if (filteredMentionUsers.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const userToSelect = filteredMentionUsers[mentionState.index] || filteredMentionUsers[0];
+          handleSelectMentionUser(userToSelect, targetType);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionState(prev => ({ ...prev, active: false }));
       }
-    } else if (e.key === 'Escape') {
+      return;
+    }
+
+    if (targetType !== 'edit' && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      setMentionState(prev => ({ ...prev, active: false }));
+      e.currentTarget.form?.requestSubmit();
     }
   };
 
@@ -941,7 +1180,8 @@ export default function TableroKanban() {
       }
 
       // Enviar mail de aviso por mención a los usuarios vinculados
-      const numTicket = getNumeroTicket(ticket, tickets) || ticket.numero_ticket || ticket.id;
+      const esNota = ticket?.prioridad === 'Nota';
+      const numTicket = esNota ? null : (getNumeroTicket(ticket, tickets) || ticket.numero_ticket || ticket.id);
       enviarNotificacionesBatch({
         tipo: 'mencion',
         usuarios: mentionedUsers,
@@ -949,7 +1189,8 @@ export default function TableroKanban() {
         autor: user,
         comentario: texto,
         numeroTicket: numTicket,
-        tableroId: tableroId || ticket?.tablero_id || ticket?.tablero
+        tableroId: tableroId || ticket?.tablero_id || ticket?.tablero,
+        direccionInfo: direccionTablero
       });
     }
   };
@@ -1418,13 +1659,13 @@ export default function TableroKanban() {
 
     const { data: perfilGlobal } = await api.usuarios.getById(user.id);
 
-    const isGlobalAdmin = user?.is_superuser || perfilGlobal?.roles?.includes('Administrador');
+    const isSuperadmin = !!(user?.is_superuser || perfilGlobal?.is_superuser);
     const isCreator = String(tablero.creador) === String(user.id) || String(tablero.creador_id) === String(user.id) || (typeof tablero.creador === 'object' && String(tablero.creador?.id) === String(user.id));
 
     const { data: membresiasData, error: memErr } = await api.tableroUsuarios.getByTablero(tableroId);
     let membresia = membresiasData?.find(m => String(m.usuario_id) === String(user.id)) || null;
 
-    if ((memErr || (!membresia && !isCreator)) && !isGlobalAdmin) {
+    if ((memErr || (!membresia && !isCreator)) && !isSuperadmin) {
       console.error("No tienes acceso a este tablero");
       navigate('/');
       return;
@@ -1438,7 +1679,7 @@ export default function TableroKanban() {
       });
     }
 
-    setTableroActual({ ...tablero, mi_rol: membresia?.rol_en_tablero || 'Administrador Global' });
+    setTableroActual({ ...tablero, mi_rol: membresia?.rol_en_tablero || (isSuperadmin ? 'Superadmin' : 'Miembro') });
 
     // 2. Cargar tickets, usuarios y membresias del tablero
     const [ticketsRes, usuariosRes, membresiasRes] = await Promise.all([
@@ -1527,7 +1768,96 @@ export default function TableroKanban() {
     return map;
   }, [tickets]);
 
+  const esPaginadoDesktop = isDesktop && columnasActivas.length > 5;
+  const totalPaginasColumnas = Math.max(1, Math.ceil(columnasActivas.length / 5));
+
+  const irAPaginaColumnas = React.useCallback((pag) => {
+    const total = Math.max(1, Math.ceil(columnasActivas.length / 5));
+    const target = Math.max(0, Math.min(pag, total - 1));
+    setPaginaColumnas(target);
+    const container = kanbanContainerRef.current;
+    if (container) {
+      container.scrollTo({ left: target * container.clientWidth, behavior: 'smooth' });
+    }
+  }, [columnasActivas.length]);
+
   // 2. Drag & Drop - Reordenamiento via campo posicion (robusto y persistente)
+  const moverTicketAColumna = async (ticketObj, estadoOrigen, estadoDestino, targetIndex = 0) => {
+    if (!misPermisos.mover_tarjetas) {
+      alert('No tienes permisos para mover tarjetas en este tablero.');
+      return;
+    }
+    if (!ticketObj || !estadoDestino || estadoOrigen === estadoDestino) return;
+
+    const nuevoMapa = {};
+    columnasActivas.forEach(col => {
+      nuevoMapa[col] = [...(columnasData[col] || [])];
+    });
+
+    nuevoMapa[estadoOrigen] = (nuevoMapa[estadoOrigen] || []).filter(t => t.id !== ticketObj.id);
+    if (!nuevoMapa[estadoDestino]) nuevoMapa[estadoDestino] = [];
+    nuevoMapa[estadoDestino].splice(targetIndex, 0, { ...ticketObj, estado: estadoDestino });
+
+    const reqComentarios = parseTableroConfig(tableroActual?.descripcion).config.req_com || [];
+    if (reqComentarios.includes(estadoDestino) && estadoOrigen !== estadoDestino) {
+      const colOrder = {};
+      columnasActivas.forEach(col => {
+        colOrder[col] = (nuevoMapa[col] || []).map(t => t.id);
+      });
+      setTicketAResolver({
+        ...ticketObj,
+        previousState: estadoOrigen,
+        targetState: estadoDestino,
+        colOrder
+      });
+      setResolucionTexto('');
+      setModalResolucionOpen(true);
+      return;
+    }
+
+    const nuevosTickets = [];
+    const colPayload = {};
+    columnasActivas.forEach(col => {
+      const lista = nuevoMapa[col] || [];
+      colPayload[col] = lista.map(t => t.id);
+      lista.forEach((t, idx) => {
+        nuevosTickets.push({ ...t, estado: col, posicion: idx });
+      });
+    });
+
+    setTickets(nuevosTickets);
+
+    try {
+      const { error } = await api.tickets.reorder(colPayload);
+      if (error) throw error;
+
+      if (user) {
+        const lineaTiempo = (estadoDestino === 'Resuelto' && ticketObj?.fecha_creacion)
+          ? await generarLineaTiempoResolucion(ticketObj)
+          : '';
+        await api.comentarios.create({
+          ticket_id: ticketObj.id,
+          usuario_id: user.id,
+          texto: `[AUDITORÍA]: Ticket movido de "${estadoOrigen}" a "${estadoDestino}".`
+        }).then(({ error: auditError }) => {
+          if (auditError) console.error("Error al registrar auditoría:", auditError);
+        });
+        if (lineaTiempo) {
+          await api.comentarios.create({
+            ticket_id: ticketObj.id,
+            usuario_id: user.id,
+            texto: lineaTiempo
+          }).then(({ error: tiempoErr }) => {
+            if (tiempoErr) console.error("Error al registrar tiempo de cierre:", tiempoErr);
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Error moviendo ticket a otra columna, rollback:', err);
+      setTickets([...tickets]);
+    }
+  };
+
   const onDragEnd = async (result) => {
     if (!misPermisos.mover_tarjetas) {
       alert('No tienes permisos para mover tarjetas en este tablero.');
@@ -1536,13 +1866,22 @@ export default function TableroKanban() {
     const { destination, source, draggableId } = result;
     if (!destination) return;
 
+    const ticketId = parseInt(draggableId, 10);
+    const estadoOrigen = source.droppableId;
+
+    if (destination.droppableId === '__TRANSFER_ZONE__' || destination.droppableId === '__TRANSFER_ZONE_LEFT__') {
+      const ticketMovido = (columnasData[estadoOrigen] || []).find(t => t.id === ticketId) || tickets.find(t => t.id === ticketId);
+      if (ticketMovido) {
+        setTicketParaMoverCol({ ticket: ticketMovido, sourceCol: estadoOrigen });
+      }
+      return;
+    }
+
     // Si no cambió ni su columna ni posición, salimos.
     if (destination.droppableId === source.droppableId && destination.index === source.index) {
       return;
     }
 
-    const ticketId = parseInt(draggableId, 10);
-    const estadoOrigen = source.droppableId;
     const estadoDestino = destination.droppableId;
 
     // 1. Crear copia profunda del estado actual de columnasData (que refleja exactamente lo que ve el usuario)
@@ -1608,18 +1947,55 @@ export default function TableroKanban() {
 
       // Comentario de auditoría si cambió de columna
       if (estadoDestino !== estadoOrigen && user) {
-        api.comentarios.create({
+        const lineaTiempo = (estadoDestino === 'Resuelto' && ticketMovido?.fecha_creacion)
+          ? await generarLineaTiempoResolucion(ticketMovido)
+          : '';
+        await api.comentarios.create({
           ticket_id: ticketId,
           usuario_id: user.id,
           texto: `[AUDITORÍA]: Ticket movido de "${estadoOrigen}" a "${estadoDestino}".`
         }).then(({ error: auditError }) => {
           if (auditError) console.error("Error al registrar auditoría:", auditError);
         });
+        if (lineaTiempo) {
+          await api.comentarios.create({
+            ticket_id: ticketId,
+            usuario_id: user.id,
+            texto: lineaTiempo
+          }).then(({ error: tiempoErr }) => {
+            if (tiempoErr) console.error("Error al registrar tiempo de cierre:", tiempoErr);
+          });
+        }
       }
     } catch (err) {
       console.error('Error guardando reorden, haciendo rollback:', err);
       setTickets([...tickets]); // rollback al estado previo
     }
+  };
+
+  const generarLineaTiempoResolucion = async (ticketObj) => {
+    if (!ticketObj?.fecha_creacion) return '';
+    let listaCom = ticketActivo?.id === ticketObj.id ? comentarios : null;
+    if (!listaCom && ticketObj.id) {
+      const { data } = await api.comentarios.getByTicket(ticketObj.id);
+      listaCom = data || [];
+    }
+    const { netMin, pausaMin, label } = calcularTiempoResolucionNeto(ticketObj.fecha_creacion, listaCom || []);
+    if (!label) return '';
+    let tier = 'lento';
+    let badge = '⏱️ El tiempo de resolucion del ticket fue:';
+    if (netMin <= 60) {
+      tier = 'rapido';
+      badge = '⚡ ¡Resolución relámpago! El tiempo de resolucion del ticket fue:';
+    } else if (netMin <= 240) {
+      tier = 'bueno';
+      badge = '🚀 ¡Excelente velocidad! El tiempo de resolucion del ticket fue:';
+    } else if (netMin <= 1440) {
+      tier = 'normal';
+      badge = '✅ Resuelto en el día · El tiempo de resolucion del ticket fue:';
+    }
+    const pausaNota = pausaMin > 0 ? ` (sin contar ${formatMinutosLegibles(pausaMin)} en espera)` : '';
+    return `[TIEMPO_CIERRE:${tier}]: ${badge} ${label}${pausaNota}`;
   };
 
   const confirmarResolucion = async () => {
@@ -1628,6 +2004,7 @@ export default function TableroKanban() {
     if (user) {
       const isResuelto = ticketAResolver.targetState === 'Resuelto';
       const prefix = isResuelto ? '[RESOLUCIÓN OFICIAL]' : '[AUDITORÍA]';
+      const lineaTiempo = isResuelto ? await generarLineaTiempoResolucion(ticketAResolver) : '';
       const { error: errCom } = await api.comentarios.create({
         ticket_id: ticketAResolver.id,
         usuario_id: user.id,
@@ -1636,6 +2013,13 @@ export default function TableroKanban() {
       if (errCom) {
         console.error("Error guardando resolución en DB:", errCom);
       } else {
+        if (lineaTiempo) {
+          await api.comentarios.create({
+            ticket_id: ticketAResolver.id,
+            usuario_id: user.id,
+            texto: lineaTiempo
+          });
+        }
         fetchComentarios(ticketAResolver.id);
       }
     }
@@ -1721,6 +2105,7 @@ export default function TableroKanban() {
       const { error } = await api.tickets.reorder(colPayload);
       if (error) throw error;
 
+      const lineaQuick = await generarLineaTiempoResolucion(ticketToResolve);
       const { error: errCom } = await api.comentarios.create({
         ticket_id: ticketToResolve.id,
         usuario_id: user.id,
@@ -1734,6 +2119,14 @@ export default function TableroKanban() {
         texto: `[AUDITORÍA]: El ticket fue movido de "${estadoPrevio}" a "${estadoNuevo}".`
       });
       if (auditError) console.error("Error al registrar auditoría:", auditError);
+
+      if (lineaQuick) {
+        await api.comentarios.create({
+          ticket_id: ticketToResolve.id,
+          usuario_id: user.id,
+          texto: lineaQuick
+        });
+      }
     } catch (error) {
       console.error('Error en resolución rápida, haciendo rollback:', error);
       setTickets([...tickets]);
@@ -1804,16 +2197,29 @@ export default function TableroKanban() {
           if (ticketViejo.prioridad !== prioridad) cambios.push(`Prioridad: ${ticketViejo.prioridad || 'Ninguna'} ➔ ${prioridad}`);
           if (ticketViejo.area !== area) cambios.push(`Área: ${ticketViejo.area || 'Ninguna'} ➔ ${area}`);
           if (ticketViejo.responsable !== responsable) cambios.push(`Responsable: ${ticketViejo.responsable || 'Sin asignar'} ➔ ${responsable || 'Sin asignar'}`);
-          if (estado && ticketViejo.estado !== estado) cambios.push(`Columna: ${ticketViejo.estado} ➔ ${estado}`);
+          let lineaEditTiempo = '';
+          if (estado && ticketViejo.estado !== estado) {
+            cambios.push(`Columna: ${ticketViejo.estado} ➔ ${estado}`);
+            if (estado === 'Resuelto' && ticketViejo.fecha_creacion) {
+              lineaEditTiempo = await generarLineaTiempoResolucion(ticketViejo);
+            }
+          }
 
           if (cambios.length > 0) {
-            api.comentarios.create({
+            await api.comentarios.create({
               ticket_id: id,
               usuario_id: user.id,
               texto: `[AUDITORÍA]: Se editó el ticket.\n- ${cambios.join('\n- ')}`
             }).then(({ error: auditError }) => {
               if (auditError) console.error("Error al registrar auditoría de edición:", auditError);
             });
+            if (lineaEditTiempo) {
+              await api.comentarios.create({
+                ticket_id: id,
+                usuario_id: user.id,
+                texto: lineaEditTiempo
+              });
+            }
           }
 
           // Notificar únicamente a nuevos usuarios asignados en esta edición
@@ -1852,7 +2258,8 @@ export default function TableroKanban() {
                 ticket: { ...ticketViejo, id, titulo, area, prioridad },
                 autor: user,
                 numeroTicket: numTicket,
-                tableroId: tableroId || ticketViejo?.tablero_id || ticketViejo?.tablero
+                tableroId: tableroId || ticketViejo?.tablero_id || ticketViejo?.tablero,
+                direccionInfo: direccionTablero
               });
             }
           }
@@ -1949,7 +2356,8 @@ export default function TableroKanban() {
                 area: data.area || 'General',
                 seccion_solicitante: data.seccion_solicitante || '',
                 fecha_creacion: formatFecha(data.fecha_creacion),
-                ticketUrl: directTicketUrl
+                ticketUrl: directTicketUrl,
+                direccionInfo: direccionTablero
               });
 
               fetch(n8nWebhookUrl, {
@@ -1957,7 +2365,10 @@ export default function TableroKanban() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   tipo: 'solicitante',
-                  asunto: `Notificación de Soporte Técnico - Ticket ${numTktStr}`,
+                  asunto: `${direccionTablero.asuntoSolicitud} - Ticket ${numTktStr}`,
+                  direccion: direccionTablero.nombreCompleto,
+                  nombre_direccion: direccionTablero.nombreCompleto,
+                  es_informatica: direccionTablero.esInformatica,
                   ticket_id: data.id,
                   numero_ticket: numTktStr,
                   titulo: data.titulo,
@@ -2008,7 +2419,8 @@ export default function TableroKanban() {
               ticket: data,
               autor: user,
               numeroTicket: numeroTicketAsignacion || nuevoTicketId,
-              tableroId: tableroId || data?.tablero_id || data?.tablero
+              tableroId: tableroId || data?.tablero_id || data?.tablero,
+              direccionInfo: direccionTablero
             });
           }
         }
@@ -2731,7 +3143,7 @@ export default function TableroKanban() {
 
         {mostrarEstadisticas && misPermisos.ver_estadisticas ? (
           <div className="flex-1 overflow-hidden">
-            <EstadisticasPanel tickets={tickets} usuarios={usuarios} themeMode={themeMode} user={user} />
+            <EstadisticasPanel tickets={tickets} usuarios={usuarios} themeMode={themeMode} user={user} tablero={tableroActual} />
           </div>
         ) : (
           <>
@@ -2750,42 +3162,116 @@ export default function TableroKanban() {
                 </h2>
               </div>
 
-              {columnasActivas.length > 5 && (
-                <div className="flex items-center gap-2 bg-white/70 dark:bg-white/5 p-1.5 rounded-2xl border border-slate-200/70 dark:border-[var(--border-accent)] shadow-sm">
-                  <button
-                    onClick={() => kanbanContainerRef.current?.scrollBy({ left: -320, behavior: 'smooth' })}
-                    className="p-1.5 text-slate-500 hover:text-[#065E94] dark:text-neutral-300 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                    title="Desplazar columnas a la izquierda"
-                  >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" /></svg>
-                  </button>
-                  <span className="text-xs font-bold text-slate-600 dark:text-neutral-300 px-1">
-                    {columnasActivas.length} columnas
-                  </span>
-                  <button
-                    onClick={() => kanbanContainerRef.current?.scrollBy({ left: 320, behavior: 'smooth' })}
-                    className="p-1.5 text-slate-500 hover:text-[#065E94] dark:text-neutral-400 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                    title="Desplazar columnas a la derecha"
-                  >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" /></svg>
-                  </button>
-                </div>
-              )}
+              {columnasActivas.length > 5 && (() => {
+                const paginaSegura = Math.min(paginaColumnas, totalPaginasColumnas - 1);
+                return (
+                  <div className="flex items-center gap-1.5 bg-white/70 dark:bg-white/5 p-1.5 rounded-2xl border border-slate-200/70 dark:border-[var(--border-accent)] shadow-sm">
+                    <button
+                      type="button"
+                      disabled={paginaSegura === 0}
+                      onClick={() => irAPaginaColumnas(paginaSegura - 1)}
+                      className="p-1.5 text-slate-500 hover:text-[#065E94] dark:text-neutral-300 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                      title="Página anterior"
+                    >
+                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" /></svg>
+                    </button>
+                    <div className="flex items-center gap-1 px-1">
+                      {Array.from({ length: totalPaginasColumnas }, (_, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => irAPaginaColumnas(idx)}
+                          className={`min-w-[26px] h-7 px-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                            paginaSegura === idx
+                              ? 'bg-[#065E94] text-white shadow-xs'
+                              : 'text-slate-600 dark:text-neutral-300 hover:bg-slate-200/70 dark:hover:bg-white/10'
+                          }`}
+                          title={`Ver página ${idx + 1} (columnas ${idx * 5 + 1} a ${Math.min((idx + 1) * 5, columnasActivas.length)})`}
+                        >
+                          {idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={paginaSegura >= totalPaginasColumnas - 1}
+                      onClick={() => irAPaginaColumnas(paginaSegura + 1)}
+                      className="p-1.5 text-slate-500 hover:text-[#065E94] dark:text-neutral-300 dark:hover:text-white rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                      title="Página siguiente"
+                    >
+                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" /></svg>
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Tablero Kanban */}
-            <DragDropContext onDragEnd={onDragEnd}>
-              <div ref={kanbanContainerRef} className={`flex ${columnasActivas.length > 4 ? 'gap-3.5' : 'gap-4 sm:gap-6'} pb-6 items-start flex-1 min-h-0 overflow-x-auto overflow-y-hidden w-full px-2 pr-12 snap-x snap-mandatory custom-scrollbar`}>
-                {columnasActivas.map(columnId => (
-                  <div
-                    key={columnId}
-                    className={`glass-column flex-shrink-0 ${columnasActivas.length <= 4
-                      ? 'w-[85vw] sm:w-[340px]'
-                      : columnasActivas.length === 5
-                        ? 'w-[80vw] sm:w-[285px]'
-                        : 'w-[75vw] sm:w-[250px] min-w-[250px]'
-                      } flex flex-col rounded-2xl p-2 bg-slate-200/60 dark:bg-[var(--bg-column)] border border-slate-300/50 dark:border-[var(--border-accent)]/30 max-h-[calc(100vh-140px)] sm:max-h-[680px] min-h-[250px] shadow-sm relative transition-all duration-200 snap-center sm:snap-none`}
-                  >
+            <DragDropContext
+              onDragStart={() => setIsDraggingTicket(true)}
+              onDragEnd={(res) => {
+                setIsDraggingTicket(false);
+                onDragEnd(res);
+              }}
+            >
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                {esPaginadoDesktop && [
+                  { id: '__TRANSFER_ZONE_LEFT__', visible: paginaColumnas > 0, posCls: 'left-3' },
+                  { id: '__TRANSFER_ZONE__', visible: paginaColumnas < totalPaginasColumnas - 1, posCls: 'right-3' },
+                ].filter(z => z.visible).map(z => (
+                  <Droppable key={z.id} droppableId={z.id}>
+                    {(provided, snapshot) => (
+                      <div
+                        ref={provided.innerRef}
+                        {...provided.droppableProps}
+                        className={`fixed ${z.posCls} top-1/2 -translate-y-1/2 z-50 transition-all duration-200 flex flex-col items-center justify-center text-center rounded-2xl border-2 border-dashed ${
+                          isDraggingTicket
+                            ? 'opacity-100 scale-100 pointer-events-auto'
+                            : 'opacity-0 scale-90 pointer-events-none'
+                        } ${
+                          snapshot.isDraggingOver
+                            ? 'w-32 h-56 bg-[#065E94]/90 border-white text-white shadow-2xl scale-105'
+                            : 'w-24 h-48 bg-slate-900/75 border-cyan-400/60 text-white/90 backdrop-blur-md shadow-xl'
+                        }`}
+                      >
+                        <svg className="w-7 h-7 mb-2 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+                        </svg>
+                        <span className="text-[11px] font-extrabold leading-tight px-2">
+                          {snapshot.isDraggingOver ? 'Soltar aquí' : 'Mover a otra columna'}
+                        </span>
+                        <div className="hidden">{provided.placeholder}</div>
+                      </div>
+                    )}
+                  </Droppable>
+                ))}
+                <div
+                  ref={kanbanContainerRef}
+                  style={esPaginadoDesktop ? { scrollbarWidth: 'none' } : undefined}
+                  className={`flex ${esPaginadoDesktop ? 'gap-0 [&::-webkit-scrollbar]:hidden' : columnasActivas.length > 4 ? 'gap-3.5 px-2 pr-12 snap-x snap-mandatory' : 'gap-4 sm:gap-6 px-2 pr-12 snap-x snap-mandatory'} pb-6 items-start flex-1 min-h-0 overflow-x-auto overflow-y-hidden w-full custom-scrollbar`}
+                >
+                  {(esPaginadoDesktop
+                    ? Array.from({ length: totalPaginasColumnas }, (_, p) => columnasActivas.slice(p * 5, (p + 1) * 5))
+                    : [columnasActivas]
+                  ).map((grupoCols, pageIdx) => (
+                    <div
+                      key={`page-${pageIdx}`}
+                      className={esPaginadoDesktop
+                        ? 'w-full flex-shrink-0 grid grid-cols-5 gap-3.5 px-2 items-start'
+                        : `flex ${columnasActivas.length > 4 ? 'gap-3.5' : 'gap-4 sm:gap-6'} items-start ${!isDesktop ? 'w-max' : 'w-full'}`
+                      }
+                    >
+                      {grupoCols.map(columnId => (
+                        <div
+                          key={columnId}
+                          data-column-id={columnId}
+                          className={`glass-column flex-shrink-0 ${esPaginadoDesktop
+                            ? 'w-full'
+                            : columnasActivas.length <= 4
+                              ? 'w-[85vw] sm:w-[340px]'
+                              : 'w-[80vw] sm:w-[285px] sm:min-w-[285px]'
+                            } flex flex-col rounded-2xl p-2 bg-slate-200/60 dark:bg-[var(--bg-column)] border border-slate-300/50 dark:border-[var(--border-accent)]/30 max-h-[calc(100vh-140px)] sm:max-h-[680px] min-h-[250px] shadow-sm relative transition-all duration-200 ${!esPaginadoDesktop ? 'snap-center sm:snap-none' : ''}`}
+                        >
                     <div className="flex justify-between items-center mb-1 pt-2 px-3">
                       <h2 className="font-extrabold text-slate-700/80 dark:text-neutral-200 text-[15px] uppercase tracking-wide">{columnId}</h2>
                       <div className="flex items-center gap-1.5">
@@ -2861,10 +3347,85 @@ export default function TableroKanban() {
                     </Droppable>
 
 
-                  </div>
-                ))}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
               </div>
             </DragDropContext>
+
+            {/* Modal para mover ticket a otra columna / página desde __TRANSFER_ZONE__ */}
+            {ticketParaMoverCol && (
+              <div
+                className="fixed inset-0 z-[110] bg-slate-900/50 dark:bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                onClick={() => setTicketParaMoverCol(null)}
+              >
+                <div
+                  onClick={e => e.stopPropagation()}
+                  className="bg-white dark:bg-[var(--bg-secondary)] border border-slate-200 dark:border-[var(--border-accent)] rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-lg font-extrabold text-slate-800 dark:text-white">Mover ticket a otra columna</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        #{ticketParaMoverCol.ticket.id} · {ticketParaMoverCol.ticket.titulo}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTicketParaMoverCol(null)}
+                      className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                    </button>
+                  </div>
+
+                  <div className="space-y-3 max-h-[55vh] overflow-y-auto custom-scrollbar pr-1">
+                    {Array.from({ length: totalPaginasColumnas }, (_, pIdx) => {
+                      const colsPag = columnasActivas.slice(pIdx * 5, (pIdx + 1) * 5);
+                      return (
+                        <div key={pIdx} className="space-y-1.5">
+                          <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                            Página {pIdx + 1}
+                          </p>
+                          <div className="grid grid-cols-1 gap-1.5">
+                            {colsPag.map(col => {
+                              const esActual = col === ticketParaMoverCol.sourceCol;
+                              return (
+                                <button
+                                  key={col}
+                                  type="button"
+                                  disabled={esActual}
+                                  onClick={() => {
+                                    const { ticket: tObj, sourceCol } = ticketParaMoverCol;
+                                    setTicketParaMoverCol(null);
+                                    moverTicketAColumna(tObj, sourceCol, col, 0);
+                                    if (pIdx !== paginaColumnas) irAPaginaColumnas(pIdx);
+                                  }}
+                                  className={`w-full px-3.5 py-2.5 rounded-xl text-left text-xs font-bold border transition-all flex items-center justify-between ${
+                                    esActual
+                                      ? 'border-slate-200 dark:border-white/5 bg-slate-100 dark:bg-white/5 text-slate-400 cursor-not-allowed'
+                                      : 'border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/5 text-slate-700 dark:text-white hover:border-[#065E94] hover:bg-blue-50/80 dark:hover:bg-[#065E94]/25 cursor-pointer'
+                                  }`}
+                                >
+                                  <span>{col}</span>
+                                  {esActual ? (
+                                    <span className="text-[10px] uppercase tracking-wider">Actual</span>
+                                  ) : (
+                                    <span className="text-[11px] text-[#065E94] dark:text-cyan-400">Mover aquí →</span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -3138,7 +3699,7 @@ export default function TableroKanban() {
       {/* Modal - Creación/Edición (Glassmorphism) */}
       {modalOpen && (
         <div className="fixed inset-0 bg-slate-900/40 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center z-50 p-4 opacity-100 transition-opacity animate-in fade-in duration-200" onClick={(e) => { if (e.target === e.currentTarget) setModalOpen(false) }}>
-          <div className={`bg-white dark:bg-[var(--bg-secondary)] rounded-[32px] shadow-2xl dark:shadow-none w-full border border-slate-200/80 dark:border-[var(--border-accent)] transform transition-[transform,opacity] duration-200 will-change-[transform,opacity] animate-in zoom-in-95 overflow-hidden ${tableroActual?.tipo !== 'Personal' && formConfig.prioridad !== 'Nota' ? 'max-w-[960px]' : 'max-w-lg'}`}>
+          <div className={`bg-white dark:bg-[var(--bg-secondary)] rounded-[32px] shadow-2xl dark:shadow-none w-full border border-slate-200/80 dark:border-[var(--border-accent)] transform transition-[transform,opacity] duration-200 will-change-[transform,opacity] animate-in zoom-in-95 overflow-hidden ${tableroActual?.tipo !== 'Personal' && formConfig.prioridad !== 'Nota' ? 'max-w-[1060px]' : 'max-w-lg'}`}>
             <TicketForm
               initialConfig={formConfig}
               onSubmit={handleCrearTicket}
@@ -3720,7 +4281,8 @@ export default function TableroKanban() {
                       </div>
                     ) : (
                       reversedComentarios.map(c => {
-                        const isSystemLog = c.texto && (c.texto.startsWith('[AUDITORÍA]:') || c.texto.startsWith('RESOLUCIÓN OFICIAL:') || c.texto.startsWith('[RESOLUCIÓN OFICIAL]:'));
+                        const isTiempoCierre = c.texto && c.texto.startsWith('[TIEMPO_CIERRE:');
+                        const isSystemLog = c.texto && (c.texto.startsWith('[AUDITORÍA]:') || c.texto.startsWith('RESOLUCIÓN OFICIAL:') || c.texto.startsWith('[RESOLUCIÓN OFICIAL]:') || isTiempoCierre);
                         const isResolution = c.texto && (c.texto.startsWith('RESOLUCIÓN OFICIAL:') || c.texto.startsWith('[RESOLUCIÓN OFICIAL]:'));
                         const esMio = user && c.usuario_id === user.id && !isSystemLog;
                         const userObj = usuarios.find(u => u.id === c.usuario_id);
@@ -3728,11 +4290,47 @@ export default function TableroKanban() {
                         const hasImage = c.archivo_url && c.archivo_tipo?.startsWith('image/');
 
                         if (isSystemLog) {
-                          const cleanTexto = c.texto
+                          const rawLines = c.texto
                             .replace('[AUDITORÍA]:', '')
                             .replace('RESOLUCIÓN OFICIAL:', '')
                             .replace('[RESOLUCIÓN OFICIAL]:', '')
-                            .trim();
+                            .trim()
+                            .split('\n');
+
+                          let tiempoBadge = null;
+                          const bodyLines = [];
+                          for (const line of rawLines) {
+                            const mTag = line.match(/^(?:-\s*)?\[TIEMPO_CIERRE:(rapido|bueno|normal|lento)\]:\s*(.+)$/);
+                            if (mTag) {
+                              tiempoBadge = { tier: mTag[1], text: mTag[2] };
+                            } else if (/^(?:-\s*)?El tiempo de resolucion del ticket fue:/i.test(line)) {
+                              tiempoBadge = { tier: 'normal', text: line.replace(/^-\s*/, '') };
+                            } else {
+                              bodyLines.push(line);
+                            }
+                          }
+                          const cleanTexto = bodyLines.join('\n').trim();
+                          const tierCls = tiempoBadge ? ({
+                            rapido: 'bg-gradient-to-r from-emerald-500/20 to-teal-500/20 border-emerald-400/50 text-emerald-700 dark:text-emerald-300',
+                            bueno: 'bg-gradient-to-r from-cyan-500/20 to-blue-500/20 border-cyan-400/50 text-cyan-700 dark:text-cyan-300',
+                            normal: 'bg-indigo-500/15 border-indigo-400/40 text-indigo-700 dark:text-indigo-300',
+                            lento: 'bg-amber-500/15 border-amber-400/40 text-amber-700 dark:text-amber-300',
+                          }[tiempoBadge.tier] || 'bg-slate-500/15 border-slate-400/30 text-slate-700 dark:text-slate-300') : '';
+
+                          if (isTiempoCierre && tiempoBadge) {
+                            return (
+                              <div key={c.id} className="w-full flex justify-center my-2.5 select-none">
+                                <div className={`flex flex-col gap-1 px-4 py-2.5 rounded-2xl border max-w-[90%] shadow-sm backdrop-blur-sm ${tierCls}`}>
+                                  <p className="text-xs font-bold leading-snug">
+                                    {tiempoBadge.text}
+                                  </p>
+                                  <span className="text-[9.5px] opacity-75 font-bold uppercase tracking-wider">
+                                    {userObj ? getNombreCompleto(userObj) : 'Sistema'} • {formatFechaHora(c.created_at)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          }
 
                           if (isResolution) {
                             return (
@@ -3747,9 +4345,16 @@ export default function TableroKanban() {
                                     <p className="text-xs font-extrabold text-slate-800 dark:text-emerald-300 leading-tight">
                                       RESOLUCIÓN OFICIAL
                                     </p>
-                                    <p className="text-xs font-semibold text-slate-600 dark:text-neutral-300 leading-normal mt-0.5 whitespace-pre-wrap">
-                                      {renderTextoComentario(cleanTexto, false, false)}
-                                    </p>
+                                    {cleanTexto && (
+                                      <p className="text-xs font-semibold text-slate-600 dark:text-neutral-300 leading-normal mt-0.5 whitespace-pre-wrap">
+                                        {renderTextoComentario(cleanTexto, false, false)}
+                                      </p>
+                                    )}
+                                    {tiempoBadge && (
+                                      <div className={`mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold shadow-xs ${tierCls}`}>
+                                        <span>{tiempoBadge.text}</span>
+                                      </div>
+                                    )}
                                     <span className="text-[9.5px] text-slate-400 dark:text-neutral-500 font-bold mt-1 uppercase tracking-wider">
                                       {userObj ? getNombreCompleto(userObj) : 'Sistema'} • {formatFechaHora(c.created_at)}
                                     </span>
@@ -3768,9 +4373,16 @@ export default function TableroKanban() {
                                   </svg>
                                 </div>
                                 <div className="flex flex-col min-w-0">
-                                  <p className="text-xs font-semibold text-slate-600 dark:text-neutral-300 leading-tight">
-                                    {renderTextoComentario(cleanTexto, false, false)}
-                                  </p>
+                                  {cleanTexto && (
+                                    <p className="text-xs font-semibold text-slate-600 dark:text-neutral-300 leading-tight whitespace-pre-wrap">
+                                      {renderTextoComentario(cleanTexto, false, false)}
+                                    </p>
+                                  )}
+                                  {tiempoBadge && (
+                                    <div className={`mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold shadow-xs ${tierCls}`}>
+                                      <span>{tiempoBadge.text}</span>
+                                    </div>
+                                  )}
                                   <span className="text-[9.5px] text-slate-400 dark:text-neutral-500 font-bold mt-0.5">
                                     {userObj ? getNombreCompleto(userObj) : 'Sistema'} • {formatFechaHora(c.created_at)}
                                   </span>
@@ -4013,17 +4625,19 @@ export default function TableroKanban() {
                         >
                           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
                         </button>
-                        <input
-                          type="text"
+                        <textarea
+                          rows={1}
                           ref={commentInputRefDesktop}
                           value={nuevoComentario}
                           onChange={e => {
                             setNuevoComentario(e.target.value);
                             checkMention(e.target.value, e.target.selectionStart, 'desktop');
+                            e.target.style.height = 'auto';
+                            e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
                           }}
                           onKeyDown={e => handleCommentKeyDown(e, 'desktop')}
                           placeholder="Escribe un comentario... (usa @ para mencionar)"
-                          className="flex-1 min-w-0 bg-white dark:bg-[var(--bg-main)] border border-slate-200 dark:border-[var(--border-accent)] rounded-xl px-4 py-2.5 text-sm dark:text-white focus:ring-2 focus:ring-[#065E94]/50 outline-none shadow-sm dark:shadow-none"
+                          className="flex-1 min-w-0 bg-white dark:bg-[var(--bg-main)] border border-slate-200 dark:border-[var(--border-accent)] rounded-xl px-4 py-2.5 text-sm dark:text-white focus:ring-2 focus:ring-[#065E94]/50 outline-none shadow-sm dark:shadow-none resize-none max-h-[120px] custom-scrollbar leading-snug"
                         />
                         <button
                           type="submit"
@@ -4156,17 +4770,19 @@ export default function TableroKanban() {
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
                     </button>
-                    <input
-                      type="text"
+                    <textarea
+                      rows={1}
                       ref={commentInputRefMobile}
                       value={nuevoComentario}
                       onChange={e => {
                         setNuevoComentario(e.target.value);
                         checkMention(e.target.value, e.target.selectionStart, 'mobile');
+                        e.target.style.height = 'auto';
+                        e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
                       }}
                       onKeyDown={e => handleCommentKeyDown(e, 'mobile')}
                       placeholder="Comentario... (usa @ para mencionar)"
-                      className="flex-1 min-w-0 bg-white dark:bg-[var(--bg-main)] border border-slate-200 dark:border-[var(--border-accent)] rounded-xl px-4 py-2.5 text-sm dark:text-white focus:ring-2 focus:ring-[#065E94]/50 outline-none shadow-sm dark:shadow-none"
+                      className="flex-1 min-w-0 bg-white dark:bg-[var(--bg-main)] border border-slate-200 dark:border-[var(--border-accent)] rounded-xl px-4 py-2.5 text-sm dark:text-white focus:ring-2 focus:ring-[#065E94]/50 outline-none shadow-sm dark:shadow-none resize-none max-h-[120px] custom-scrollbar leading-snug"
                     />
                     <button
                       type="submit"
