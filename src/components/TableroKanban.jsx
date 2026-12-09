@@ -44,12 +44,9 @@ const getPermisosByUser = (u, tablero) => {
 
   // NOTA: no usar u.is_staff porque en el backend actual (Usuario personalizado)
   // is_staff es siempre True. Se detecta admin por is_superuser o por roles_detalle.
-  const rolesNombres = Array.isArray(u?.roles_detalle)
-    ? u.roles_detalle.map(r => (r?.nombre || '').toLowerCase())
-    : [];
+  const rolesDetalle = Array.isArray(u?.roles_detalle) ? u.roles_detalle : [];
   const legacyRol = (u?.rol || '').toLowerCase();
   const isSuperadmin = !!u?.is_superuser;
-  const isGlobalAdminRole = !!(rolesNombres.includes('administrador') || legacyRol === 'administrador');
   const isCreator = !!(tablero && (
     String(tablero.creador) === String(u?.id) ||
     String(tablero.creador_id) === String(u?.id) ||
@@ -61,6 +58,24 @@ const getPermisosByUser = (u, tablero) => {
     return PERMISOS_ADMIN;
   }
 
+  // Combinar permisos definidos en los roles globales del usuario (True prevalece entre múltiples roles)
+  const rolePerms = {};
+  for (const r of rolesDetalle) {
+    let rp = (r?.permisos && typeof r.permisos === 'object') ? r.permisos : {};
+    if ((r?.nombre || '').toLowerCase() === 'administrador' && Object.keys(rp).length === 0) {
+      rp = PERMISOS_ADMIN;
+    }
+    for (const [k, v] of Object.entries(rp)) {
+      if (PERMISOS_KEYS.includes(k)) {
+        if (v) rolePerms[k] = true;
+        else if (!(k in rolePerms)) rolePerms[k] = false;
+      }
+    }
+  }
+  if (legacyRol === 'administrador' && Object.keys(rolePerms).length === 0) {
+    Object.assign(rolePerms, PERMISOS_ADMIN);
+  }
+
   let customPerms = u?.permisos_tablero;
   if (typeof customPerms === 'string') {
     try {
@@ -70,15 +85,10 @@ const getPermisosByUser = (u, tablero) => {
     }
   }
 
-  const basePerms = (customPerms && typeof customPerms === 'object')
-    ? { ...PERMISOS_MIEMBRO_DEFAULT, ...customPerms }
-    : PERMISOS_MIEMBRO_DEFAULT;
-
-  return {
-    ...basePerms,
-    ver_estadisticas: isGlobalAdminRole ? true : !!basePerms.ver_estadisticas,
-    gestionar_usuarios: false
-  };
+  const baseWithRoles = { ...PERMISOS_MIEMBRO_DEFAULT, ...rolePerms };
+  return (customPerms && typeof customPerms === 'object')
+    ? { ...baseWithRoles, ...customPerms }
+    : baseWithRoles;
 };
 
 const COLUMNAS_BASE = ['Solicitud', 'En proceso', 'En espera', 'Resuelto'];

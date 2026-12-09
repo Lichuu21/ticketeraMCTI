@@ -30,10 +30,60 @@ class RolViewSet(viewsets.ModelViewSet):
     ordering_fields = ['nombre']
 
     def get_queryset(self):
-        # Asegurar que exista el rol global 'Administrador' para poder asignarlo desde Gestión de Usuarios
-        if not Rol.objects.filter(nombre__iexact='Administrador').exists():
-            Rol.objects.get_or_create(nombre='Administrador')
+        # Asegurar que exista el rol global 'Administrador' con todos los permisos por defecto
+        admin_rol, created = Rol.objects.get_or_create(
+            nombre='Administrador',
+            defaults={
+                'permisos': {
+                    'gestion_usuarios_global': True,
+                    'ver_tablero': True,
+                    'crear_tickets': True,
+                    'editar_tickets': True,
+                    'mover_tarjetas': True,
+                    'eliminar_tickets': True,
+                    'gestionar_comentarios': True,
+                    'ver_estadisticas': True,
+                    'gestionar_usuarios': True,
+                }
+            }
+        )
+        if not created and not admin_rol.permisos:
+            admin_rol.permisos = {
+                'gestion_usuarios_global': True,
+                'ver_tablero': True,
+                'crear_tickets': True,
+                'editar_tickets': True,
+                'mover_tarjetas': True,
+                'eliminar_tickets': True,
+                'gestionar_comentarios': True,
+                'ver_estadisticas': True,
+                'gestionar_usuarios': True,
+            }
+            admin_rol.save(update_fields=['permisos'])
         return super().get_queryset()
+
+    def create(self, request, *args, **kwargs):
+        if not request.user.is_superuser:
+            return Response({'error': 'Solo el Superadmin puede crear roles'}, status=status.HTTP_403_FORBIDDEN)
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if not request.user.is_superuser:
+            return Response({'error': 'Solo el Superadmin puede editar roles'}, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if not request.user.is_superuser:
+            return Response({'error': 'Solo el Superadmin puede editar roles'}, status=status.HTTP_403_FORBIDDEN)
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if not request.user.is_superuser:
+            return Response({'error': 'Solo el Superadmin puede eliminar roles'}, status=status.HTTP_403_FORBIDDEN)
+        instance = self.get_object()
+        if instance.nombre.lower() == 'administrador':
+            return Response({'error': 'No se puede eliminar el rol Administrador del sistema'}, status=status.HTTP_400_BAD_REQUEST)
+        return super().destroy(request, *args, **kwargs)
 
 
 class GroupViewSet(viewsets.ModelViewSet):

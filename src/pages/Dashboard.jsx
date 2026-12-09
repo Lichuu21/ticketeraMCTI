@@ -549,7 +549,11 @@ export default function Dashboard() {
               <span className="hidden sm:inline">Herramientas</span>
             </button>
 
-            {(usuarioPerfil?.is_superuser || user?.is_superuser || usuarioPerfil?.roles_detalle?.some(r => (r.nombre || '').toLowerCase() === 'administrador')) && (
+            {(usuarioPerfil?.is_superuser || user?.is_superuser || usuarioPerfil?.roles_detalle?.some(r => {
+              const perms = r?.permisos && typeof r.permisos === 'object' ? r.permisos : {};
+              if ('gestion_usuarios_global' in perms) return !!perms.gestion_usuarios_global;
+              return (r?.nombre || '').toLowerCase() === 'administrador';
+            })) && (
               <button
                 onClick={() => setModalUsuariosOpen(true)}
                 className="flex items-center gap-2 px-3 md:px-4 py-2 md:py-2.5 rounded-xl text-sm font-bold text-[#065E94] dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-800/40 border border-blue-200 dark:border-blue-700/50 transition-all shadow-sm hover:shadow-md hover:-translate-y-0.5"
