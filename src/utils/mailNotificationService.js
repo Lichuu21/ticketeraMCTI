@@ -1,4 +1,5 @@
 import { formatFechaHora } from './date';
+import { getTableroDireccion } from './configTablero';
 
 /**
  * Escapa caracteres HTML para prevenir inyecciones en el correo
@@ -27,16 +28,26 @@ export function buildNotificationHtml({
   area = '',
   prioridad = '',
   fecha = '',
-  ticketUrl = ''
+  ticketUrl = '',
+  direccionInfo = null
 }) {
+  const dir = direccionInfo || getTableroDireccion(null);
+  const headerHtml = dir.esInformatica
+    ? 'DIRECCIÓN DE INFORMÁTICA<br>DELEGACIÓN III'
+    : escapeHtml(dir.nombreCompleto.toUpperCase());
   const esAsignacion = tipo === 'asignacion';
+  const esNota = !esAsignacion && prioridad === 'Nota';
   const badgeTexto = esAsignacion
     ? `Fuiste asignado a #${numeroTicket}`
-    : `Fuiste mencionado en los comentarios del ticket #${numeroTicket}`;
+    : esNota
+      ? 'Fuiste mencionado en una nota'
+      : `Fuiste mencionado en los comentarios del ticket #${numeroTicket}`;
 
   const accionTexto = esAsignacion
     ? `Te informamos que has sido asignado/a como responsable en el siguiente ticket:`
-    : `Te informamos que ${autorNombre ? `<strong>${escapeHtml(autorNombre)}</strong>` : 'un integrante del equipo'} te mencionó en los comentarios del siguiente ticket:`;
+    : esNota
+      ? `Te informamos que ${autorNombre ? `<strong>${escapeHtml(autorNombre)}</strong>` : 'un integrante del equipo'} te mencionó en la siguiente nota:`
+      : `Te informamos que ${autorNombre ? `<strong>${escapeHtml(autorNombre)}</strong>` : 'un integrante del equipo'} te mencionó en los comentarios del siguiente ticket:`;
 
   const comentarioBloque = !esAsignacion && comentario ? `
     <!-- BLOQUE COMENTARIO DESTACADO -->
@@ -100,7 +111,7 @@ export function buildNotificationHtml({
                 </tr>
                 <tr>
                   <td align="center" style="padding-top:4px;">
-                    <span style="font-family:Arial,sans-serif;font-size:18px;font-weight:bold;color:#ffffff;letter-spacing:1px;text-transform:uppercase;line-height:1.3;">DIRECCIÓN DE INFORMÁTICA<br>DELEGACIÓN III</span>
+                    <span style="font-family:Arial,sans-serif;font-size:18px;font-weight:bold;color:#ffffff;letter-spacing:1px;text-transform:uppercase;line-height:1.3;">${headerHtml}</span>
                   </td>
                 </tr>
               </table>
@@ -140,26 +151,28 @@ export function buildNotificationHtml({
 
               ${comentarioBloque}
 
-              <!-- DETALLES DEL TICKET -->
+              <!-- DETALLES DEL ${esNota ? 'NOTA' : 'TICKET'} -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f1f5f9;border-radius:8px;padding:16px 20px;margin-bottom:20px;">
+                ${!esNota && numeroTicket != null && numeroTicket !== '' ? `
                 <tr>
                   <td style="font-family:Arial,sans-serif;font-size:14px;color:#334155;padding:4px 0;">
                     <strong>Número de Ticket:</strong> ${ticketUrl ? `<a href="${escapeHtml(ticketUrl)}" target="_blank" style="color:#00ADC1;font-weight:bold;text-decoration:underline;">#${escapeHtml(String(numeroTicket))}</a>` : `#${escapeHtml(String(numeroTicket))}`}
                   </td>
                 </tr>
+                ` : ''}
                 <tr>
                   <td style="font-family:Arial,sans-serif;font-size:14px;color:#334155;padding:4px 0;">
-                    <strong>Asunto / Título:</strong> ${ticketUrl ? `<a href="${escapeHtml(ticketUrl)}" target="_blank" style="color:#0d1b2a;text-decoration:none;font-weight:bold;">${escapeHtml(titulo || 'Sin título')}</a>` : escapeHtml(titulo || 'Sin título')}
+                    <strong>${esNota ? 'Nota' : 'Asunto / Título'}:</strong> ${ticketUrl ? `<a href="${escapeHtml(ticketUrl)}" target="_blank" style="color:#0d1b2a;text-decoration:none;font-weight:bold;">${escapeHtml(titulo || 'Sin título')}</a>` : escapeHtml(titulo || 'Sin título')}
                   </td>
                 </tr>
-                ${area ? `
+                ${!esNota && area ? `
                 <tr>
                   <td style="font-family:Arial,sans-serif;font-size:14px;color:#334155;padding:4px 0;">
                     <strong>Área / Sección:</strong> ${escapeHtml(area)}
                   </td>
                 </tr>
                 ` : ''}
-                ${prioridad ? `
+                ${!esNota && prioridad ? `
                 <tr>
                   <td style="font-family:Arial,sans-serif;font-size:14px;color:#334155;padding:4px 0;">
                     <strong>Prioridad:</strong> ${escapeHtml(prioridad)}
@@ -189,7 +202,7 @@ export function buildNotificationHtml({
                       <tr>
                         <td align="center" bgcolor="#00ADC1" style="background-color:#00ADC1;border-radius:10px;box-shadow:0 4px 14px rgba(0,173,193,0.35);">
                           <a href="${escapeHtml(ticketUrl)}" target="_blank" style="display:inline-block;padding:15px 36px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:10px;letter-spacing:0.5px;text-align:center;">
-                            Ir al ticket #${escapeHtml(String(numeroTicket).replace(/^#/, ''))} &rarr;
+                            ${esNota ? 'Ir a la nota' : `Ir al ticket #${escapeHtml(String(numeroTicket).replace(/^#/, ''))}`} &rarr;
                           </a>
                         </td>
                       </tr>
@@ -213,7 +226,7 @@ export function buildNotificationHtml({
               <table width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
                   <td align="center" style="font-family:Arial,sans-serif;font-size:13px;color:#64748b;line-height:1.5;padding:5px 10px 15px 10px;">
-                    <strong style="color:#00ADC1;">Aviso del Sistema:</strong> Podés acceder a la plataforma de gestión de soporte técnico para ver los detalles y actualizar el ticket.
+                    <strong style="color:#00ADC1;">Aviso del Sistema:</strong> Podés acceder a la plataforma de ${escapeHtml(dir.textoPlataformaMail)} para ver los detalles y ${esNota ? 'responder en la nota' : 'actualizar el ticket'}.
                   </td>
                 </tr>
               </table>
@@ -227,7 +240,7 @@ export function buildNotificationHtml({
               <table width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
                   <td align="center" style="font-family:Arial,sans-serif;font-size:13px;font-weight:bold;color:#0d1b2a;padding-bottom:4px;">
-                    Dirección de Informática &mdash; Delegación III
+                    ${escapeHtml(dir.nombreCompleto)}
                   </td>
                 </tr>
                 <tr>
@@ -265,7 +278,8 @@ export async function enviarNotificacionEmail({
   comentario = '',
   numeroTicket = null,
   tableroId = null,
-  ticketUrl = null
+  ticketUrl = null,
+  direccionInfo = null
 }) {
   if (!usuario || !usuario.email || !usuario.email.trim()) {
     console.warn(`[Notificaciones] Usuario sin correo vinculado (id: ${usuario?.id || 'desconocido'}), omitiendo envío.`);
@@ -278,9 +292,12 @@ export async function enviarNotificacionEmail({
   const numTicketStr = numeroTicket != null ? String(numeroTicket) : String(ticket?.id || 'Ticket');
 
   const esAsignacion = tipo === 'asignacion';
+  const esNota = !esAsignacion && ticket?.prioridad === 'Nota';
   const badgeTexto = esAsignacion
     ? `Fuiste asignado a #${numTicketStr}`
-    : `Fuiste mencionado en los comentarios del ticket #${numTicketStr}`;
+    : esNota
+      ? 'Fuiste mencionado en una nota'
+      : `Fuiste mencionado en los comentarios del ticket #${numTicketStr}`;
 
   const fechaFormateada = formatFechaHora(new Date());
 
@@ -317,9 +334,11 @@ export async function enviarNotificacionEmail({
     area: ticket?.area || '',
     prioridad: ticket?.prioridad || '',
     fecha: fechaFormateada,
-    ticketUrl: finalTicketUrl
+    ticketUrl: finalTicketUrl,
+    direccionInfo
   });
 
+  const dir = direccionInfo || getTableroDireccion(null);
   const webhookUrl =
     import.meta.env.VITE_N8N_NOTIFICACIONES_WEBHOOK_URL ||
     'https://n8n.efectohost.com/webhook/notificaciones-ticket';
@@ -332,7 +351,11 @@ export async function enviarNotificacionEmail({
     email_solicitante: emailDestino, // compatibilidad con workflows existentes de n8n
     asunto: badgeTexto,
     mensaje: badgeTexto,
-    numero_ticket: `#${numTicketStr}`,
+    direccion: dir.nombreCompleto,
+    nombre_direccion: dir.nombreCompleto,
+    es_informatica: dir.esInformatica,
+    es_nota: esNota,
+    numero_ticket: esNota ? '' : `#${numTicketStr}`,
     titulo: ticket?.titulo || '',
     solicitante: nombreDestino,
     area: ticket?.area || 'General',
@@ -375,7 +398,8 @@ export function enviarNotificacionesBatch({
   comentario = '',
   numeroTicket = null,
   tableroId = null,
-  ticketUrl = null
+  ticketUrl = null,
+  direccionInfo = null
 }) {
   if (!Array.isArray(usuarios) || usuarios.length === 0) return;
 
@@ -399,7 +423,8 @@ export function enviarNotificacionesBatch({
         comentario,
         numeroTicket,
         tableroId,
-        ticketUrl
+        ticketUrl,
+        direccionInfo
       })
     )
   ).catch(err => console.error("[Notificaciones] Error en envío batch:", err));
@@ -416,8 +441,13 @@ export function buildSolicitanteHtml({
   area = '',
   seccion_solicitante = '',
   fecha_creacion = '',
-  ticketUrl = ''
+  ticketUrl = '',
+  direccionInfo = null
 }) {
+  const dir = direccionInfo || getTableroDireccion(null);
+  const headerHtml = dir.esInformatica
+    ? 'DIRECCIÓN DE INFORMÁTICA<br>DELEGACIÓN III'
+    : escapeHtml(dir.nombreCompleto.toUpperCase());
   const fechaFinal = fecha_creacion || formatFechaHora(new Date());
   const areaTexto = area ? `${escapeHtml(area)}${seccion_solicitante ? ` (${escapeHtml(seccion_solicitante)})` : ''}` : 'General';
   const cleanTicketNum = String(numeroTicket).replace(/^#/, '');
@@ -428,7 +458,7 @@ export function buildSolicitanteHtml({
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
-  <title>Notificación de Soporte Técnico</title>
+  <title>${escapeHtml(dir.asuntoSolicitud)}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f0f2f5;font-family:Arial,Helvetica,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f0f2f5;">
@@ -456,7 +486,7 @@ export function buildSolicitanteHtml({
                 </tr>
                 <tr>
                   <td align="center" style="padding-top:4px;">
-                    <span style="font-family:Arial,sans-serif;font-size:18px;font-weight:bold;color:#ffffff;letter-spacing:1px;text-transform:uppercase;line-height:1.3;">DIRECCIÓN DE INFORMÁTICA<br>DELEGACIÓN III</span>
+                    <span style="font-family:Arial,sans-serif;font-size:18px;font-weight:bold;color:#ffffff;letter-spacing:1px;text-transform:uppercase;line-height:1.3;">${headerHtml}</span>
                   </td>
                 </tr>
               </table>
@@ -474,7 +504,7 @@ export function buildSolicitanteHtml({
                 </tr>
                 <tr>
                   <td style="background-color:#f8fafc;border-left:4px solid #00ADC1;padding:16px;font-family:Arial,sans-serif;font-size:15px;color:#334155;line-height:1.6;border-radius:0 6px 6px 0;">
-                    Le informamos que hemos registrado su solicitud en nuestro sistema de soporte técnico.
+                    Le informamos que hemos registrado su solicitud en nuestro sistema de ${escapeHtml(dir.textoSistemaMail)}.
                   </td>
                 </tr>
               </table>
@@ -558,6 +588,7 @@ export function buildSolicitanteHtml({
               </table>
               ` : ''}
 
+              ${dir.esInformatica ? `
               <!-- CANAL DE ATENCIÓN POR WHATSAPP -->
               <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:16px 20px;margin-bottom:20px;">
                 <tr>
@@ -568,6 +599,7 @@ export function buildSolicitanteHtml({
                   </td>
                 </tr>
               </table>
+              ` : ''}
 
               <table width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
@@ -585,7 +617,7 @@ export function buildSolicitanteHtml({
               <table width="100%" cellpadding="0" cellspacing="0" border="0">
                 <tr>
                   <td align="center" style="font-family:Arial,sans-serif;font-size:13px;font-weight:bold;color:#0d1b2a;padding-bottom:4px;">
-                    Dirección de Informática &mdash; Delegación III
+                    ${escapeHtml(dir.nombreCompleto)}
                   </td>
                 </tr>
                 <tr>
@@ -595,7 +627,7 @@ export function buildSolicitanteHtml({
                 </tr>
                 <tr>
                   <td align="center" style="font-family:Arial,sans-serif;font-size:11px;color:#94a3b8;line-height:1.4;">
-                    Este correo fue generado automáticamente por el sistema de soporte técnico.<br>
+                    Este correo fue generado automáticamente por el sistema de ${escapeHtml(dir.textoSistemaMail)}.<br>
                     <strong>Por favor, no responda directamente a este mensaje.</strong>
                   </td>
                 </tr>

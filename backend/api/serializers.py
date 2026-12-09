@@ -75,11 +75,16 @@ class WallpaperSerializer(serializers.ModelSerializer):
 class RolSerializer(serializers.ModelSerializer):
     class Meta:
         model = Rol
-        fields = ['id', 'nombre', 'tableros']
+        fields = ['id', 'nombre', 'tableros', 'permisos']
+        extra_kwargs = {
+            'tableros': {'required': False},
+            'permisos': {'required': False},
+        }
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data['tableros'] = list(instance.tableros.values_list('id', flat=True))
+        data['permisos'] = instance.permisos if isinstance(instance.permisos, dict) else {}
         return data
 
 
